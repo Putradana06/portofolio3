@@ -19,6 +19,16 @@ interface Bristle {
   threshold: number;
 }
 
+interface ActiveDrip {
+  x: number;
+  y: number;
+  speed: number;      // px per second downward
+  remaining: number;  // px remaining before drying out
+  totalLen: number;
+  baseRadius: number;
+  wobblePhase: number;
+}
+
 function createBristleProfile(): Bristle[] {
   const bristles: Bristle[] = [];
   const count = 22;
@@ -39,11 +49,79 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function spawnStampDrips(
+  drips: ActiveDrip[],
+  cx: number,
+  cy: number,
+  scale: number
+): void {
+  const count = 4 + Math.floor(Math.random() * 4);
+  for (let i = 0; i < count; i++) {
+    const len = (18 + Math.random() * 36) * scale;
+    drips.push({
+      x: cx + (Math.random() - 0.5) * 115 * scale,
+      y: cy + (18 + Math.random() * 55) * scale,
+      speed: (22 + Math.random() * 26) * scale,
+      remaining: len,
+      totalLen: len,
+      baseRadius: (1.2 + Math.random() * 1.9) * scale,
+      wobblePhase: Math.random() * Math.PI * 2,
+    });
+  }
+}
+
+function stepActiveDrips(
+  inkCtx: CanvasRenderingContext2D,
+  drips: ActiveDrip[],
+  dt: number
+): void {
+  if (drips.length === 0) return;
+  inkCtx.save();
+  inkCtx.globalCompositeOperation = "source-over";
+  inkCtx.fillStyle = DIFF_INK_COLOR;
+  inkCtx.strokeStyle = DIFF_INK_COLOR;
+  inkCtx.lineCap = "round";
+
+  for (let i = drips.length - 1; i >= 0; i--) {
+    const d = drips[i];
+    const progress = 1 - d.remaining / Math.max(d.totalLen, 1);
+    // Slow down naturally as wet paint thickens & dries
+    const stepDy = d.speed * (1 - progress * 0.62) * dt;
+    if (stepDy <= 0.05 || d.remaining <= 0.3) {
+      // Final tiny teardrop bead at tip
+      inkCtx.globalAlpha = 0.94;
+      inkCtx.beginPath();
+      inkCtx.arc(d.x, d.y, d.baseRadius * 0.72, 0, Math.PI * 2);
+      inkCtx.fill();
+      drips.splice(i, 1);
+      continue;
+    }
+
+    const nextY = d.y + stepDy;
+    const nextX = d.x + Math.sin(d.wobblePhase + progress * 5.0) * 0.14;
+    const radius = d.baseRadius * (1 - progress * 0.55);
+
+    inkCtx.globalAlpha = 0.96;
+    inkCtx.lineWidth = Math.max(0.9, radius * 2);
+    inkCtx.beginPath();
+    inkCtx.moveTo(d.x, d.y);
+    inkCtx.lineTo(nextX, nextY);
+    inkCtx.stroke();
+
+    d.x = nextX;
+    d.y = nextY;
+    d.remaining -= stepDy;
+  }
+
+  inkCtx.restore();
+}
+
 function stampVariedErodedHandprint(
   inkCtx: CanvasRenderingContext2D,
   scratchCanvas: HTMLCanvasElement,
   scratchCtx: CanvasRenderingContext2D,
   inkSprite: HTMLImageElement,
+  drips: ActiveDrip[],
   x: number,
   y: number,
   baseScale: number
@@ -102,12 +180,13 @@ function stampVariedErodedHandprint(
     }
   }
 
-  const poreCount = 48 + Math.floor(Math.random() * 36);
-  scratchCtx.globalAlpha = 0.92;
+  // Starry white micro-pinholes inside dense black ink (matches reference F486 / F604)
+  const poreCount = 60 + Math.floor(Math.random() * 42);
+  scratchCtx.globalAlpha = 0.94;
   for (let p = 0; p < poreCount; p++) {
-    const px = 140 + Math.random() * 225;
-    const py = 110 + Math.random() * 285;
-    const pr = 0.7 + Math.random() * 1.65;
+    const px = 135 + Math.random() * 235;
+    const py = 105 + Math.random() * 295;
+    const pr = 0.65 + Math.random() * 1.65;
     scratchCtx.beginPath();
     scratchCtx.arc(px, py, pr, 0, Math.PI * 2);
     scratchCtx.fill();
@@ -156,11 +235,16 @@ function stampVariedErodedHandprint(
     512
   );
   inkCtx.restore();
+
+  if (drips.length < 40) {
+    spawnStampDrips(drips, x, y, randScale);
+  }
 }
 
 function paintDryBrushSmearSegment(
   inkCtx: CanvasRenderingContext2D,
   bristles: Bristle[],
+  drips: ActiveDrip[],
   x0: number,
   y0: number,
   x1: number,
@@ -248,13 +332,27 @@ function paintDryBrushSmearSegment(
       inkCtx.restore();
     }
 
-    if (Math.random() < 0.42) {
+    // Spawn occasional wet gravity ink drip hanging from heavy smear bottom (matches F545 / F559!)
+    if (drips.length < 44 && Math.random() < 0.055) {
+      const len = (14 + Math.random() * 34) * baseScale;
+      drips.push({
+        x: sx1 + (Math.random() - 0.5) * halfSpan * 1.1,
+        y: sy1 + halfSpan * (0.35 + Math.random() * 0.45),
+        speed: (20 + Math.random() * 24) * baseScale,
+        remaining: len,
+        totalLen: len,
+        baseRadius: (1.1 + Math.random() * 1.8) * baseScale,
+        wobblePhase: Math.random() * Math.PI * 2,
+      });
+    }
+
+    if (Math.random() < 0.45) {
       const px = sx1 + nx * ((Math.random() - 0.5) * halfSpan * 1.4);
       const py = sy1 + ny * ((Math.random() - 0.5) * halfSpan * 1.4);
       inkCtx.globalCompositeOperation = "destination-out";
-      inkCtx.globalAlpha = 0.85;
+      inkCtx.globalAlpha = 0.88;
       inkCtx.beginPath();
-      inkCtx.arc(px, py, (0.8 + Math.random() * 1.9) * baseScale, 0, Math.PI * 2);
+      inkCtx.arc(px, py, (0.75 + Math.random() * 1.85) * baseScale, 0, Math.PI * 2);
       inkCtx.fill();
     }
   }
@@ -297,10 +395,8 @@ export default function FrostedGlassCanvas({
     const displayCtx = displayCanvas.getContext("2d");
     if (!displayCtx) return;
 
-    // Initialize real-time Three.js 25-bone 3D Hand + WebGL Frosted-Glass Depth Renderer
     const hand3D = new Hand3DGlassRenderer();
 
-    // Persistent page-locked ink buffer & per-stamp erosion scratch canvas
     const inkBuffer = document.createElement("canvas");
     const inkCtx = inkBuffer.getContext("2d");
 
@@ -360,6 +456,8 @@ export default function FrostedGlassCanvas({
       displayCanvas.width = Math.floor(width * dpr);
       displayCanvas.height = Math.floor(height * dpr);
       displayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      displayCtx.imageSmoothingEnabled = true;
+      displayCtx.imageSmoothingQuality = "high";
 
       hand3D.resize(width, height, dpr);
     };
@@ -374,15 +472,23 @@ export default function FrostedGlassCanvas({
       return 1.24;
     };
 
+    const activeDrips: ActiveDrip[] = [];
+
     const state = {
       hasPointer: false,
-      rawX: width * 0.4,
-      rawY: height * 0.46,
-      x: width * 0.4,
-      y: height * 0.46,
+      rawX: width * 0.36,
+      rawY: height * 0.44,
+      x: width * 0.36,
+      y: height * 0.44,
+      springVx: 0,
+      springVy: 0,
       vx: 0,
       vy: 0,
       isLeftDown: false,
+      leftDownStartX: 0,
+      leftDownStartY: 0,
+      leftLastClientY: 0,
+      isLeftDraggingGlass: false,
       leftImpactCount: 0,
       isRightDown: false,
       rightLastClientY: 0,
@@ -433,13 +539,31 @@ export default function FrostedGlassCanvas({
       }
       if (state.isLeftDown && (e.buttons & 1) === 0) {
         state.isLeftDown = false;
+        state.isLeftDraggingGlass = false;
         state.isSmearing = false;
       }
 
+      // Right-click palm-slide scroll
       if (state.isRightDown) {
         const deltaClientY = e.clientY - state.rightLastClientY;
         state.rightLastClientY = e.clientY;
         if (Math.abs(deltaClientY) > 0.5) {
+          window.scrollBy({ top: -deltaClientY * 0.9, behavior: "auto" });
+        }
+      }
+
+      // Left-click "DRAG TO SCROLL" on clean glass (matches reference F038..F074!)
+      if (state.isLeftDown && !inkModeRef.current && state.hoverTarget === "none") {
+        const dragDist = Math.hypot(
+          localX - state.leftDownStartX,
+          localY - state.leftDownStartY
+        );
+        if (dragDist > 8) {
+          state.isLeftDraggingGlass = true;
+        }
+        const deltaClientY = e.clientY - state.leftLastClientY;
+        state.leftLastClientY = e.clientY;
+        if (state.isLeftDraggingGlass && Math.abs(deltaClientY) > 0.5) {
           window.scrollBy({ top: -deltaClientY * 0.9, behavior: "auto" });
         }
       }
@@ -449,6 +573,7 @@ export default function FrostedGlassCanvas({
       state.rawY = localY;
       state.hoverTarget = classifyTarget(e.target);
 
+      // Zero-latency white dot cursor leading the spring-lagged 3D hand (matches F015!)
       if (cursorDotRef.current) {
         const inside =
           localX >= 0 && localX <= rect.width && localY >= 0 && localY <= rect.height;
@@ -479,6 +604,11 @@ export default function FrostedGlassCanvas({
 
       if (e.button !== 0) return;
       state.isLeftDown = true;
+      state.leftDownStartX = localX;
+      state.leftDownStartY = localY;
+      state.leftLastClientY = e.clientY;
+      state.isLeftDraggingGlass = false;
+
       if (state.hoverTarget === "none") {
         state.leftImpactCount += 1;
       }
@@ -493,6 +623,7 @@ export default function FrostedGlassCanvas({
           stampScratch,
           stampScratchCtx,
           inkSprite,
+          activeDrips,
           localX,
           localY,
           getInkScale()
@@ -513,9 +644,11 @@ export default function FrostedGlassCanvas({
         state.isRightDown = false;
       } else if (e.button === 0) {
         state.isLeftDown = false;
+        state.isLeftDraggingGlass = false;
         state.isSmearing = false;
       } else {
         state.isLeftDown = false;
+        state.isLeftDraggingGlass = false;
         state.isRightDown = false;
         state.isSmearing = false;
       }
@@ -523,6 +656,7 @@ export default function FrostedGlassCanvas({
 
     const handleWindowBlur = () => {
       state.isLeftDown = false;
+      state.isLeftDraggingGlass = false;
       state.isRightDown = false;
       state.isSmearing = false;
     };
@@ -544,8 +678,8 @@ export default function FrostedGlassCanvas({
       const elapsed = (now - startTime) * 0.001;
 
       if (!state.hasPointer) {
-        state.rawX = width * 0.4 + Math.sin(elapsed * 0.6) * 26;
-        state.rawY = height * 0.47 + Math.cos(elapsed * 0.44) * 15;
+        state.rawX = width * 0.36 + Math.sin(elapsed * 0.56) * 28;
+        state.rawY = height * 0.44 + Math.cos(elapsed * 0.42) * 16;
       }
 
       // 1. Continuous dry-brush drag smear
@@ -558,6 +692,7 @@ export default function FrostedGlassCanvas({
           state.smearDistAcc = paintDryBrushSmearSegment(
             inkCtx,
             state.bristles,
+            activeDrips,
             state.smearLastX,
             state.smearLastY,
             state.rawX,
@@ -571,8 +706,14 @@ export default function FrostedGlassCanvas({
         }
       }
 
+      // 1b. Animate live oozing gravity wet-ink drips (matches F486 / F545 / F559!)
+      if (activeDrips.length > 0 && clearFadeRef.current <= 0) {
+        stepActiveDrips(inkCtx, activeDrips, dt);
+      }
+
       // 2. Smooth animated clear when "BERSIHKAN KACA" is clicked
       if (clearFadeRef.current > 0) {
+        activeDrips.length = 0;
         inkCtx.save();
         inkCtx.globalCompositeOperation = "destination-out";
         inkCtx.fillStyle = "rgba(0, 0, 0, 0.24)";
@@ -585,7 +726,7 @@ export default function FrostedGlassCanvas({
         }
       }
 
-      // 3. Right-click active sustain window & smooth cursor inertia
+      // 3. Right-click active sustain window & fluid 2D critically-damped spring cursor follow
       if (state.isRightDown) {
         state.rightSustainTimer = Math.max(state.rightSustainTimer, 0.32);
       } else if (state.rightSustainTimer > 0) {
@@ -593,14 +734,26 @@ export default function FrostedGlassCanvas({
       }
       const isRightActive = state.isRightDown || state.rightSustainTimer > 0;
 
-      const baseEase = isRightActive ? 0.12 : 0.155;
-      const easePos = 1 - Math.pow(1 - baseEase, dt * 60);
+      // Critically-damped 2D spring ("MOVE TO MEET THE HAND"): tighter when pointing at buttons, fluid behind glass
+      const springK =
+        state.hoverTarget === "point"
+          ? 240
+          : isRightActive || state.isLeftDraggingGlass
+            ? 145
+            : 170;
+      const springC = 2 * Math.sqrt(springK) * 0.96;
+
       const prevX = state.x;
       const prevY = state.y;
-      state.x = lerp(state.x, state.rawX, easePos);
-      state.y = lerp(state.y, state.rawY, easePos);
-      state.vx = lerp(state.vx, state.x - prevX, 0.24);
-      state.vy = lerp(state.vy, state.y - prevY, 0.24);
+      const ax = -springK * (state.x - state.rawX) - springC * state.springVx;
+      const ay = -springK * (state.y - state.rawY) - springC * state.springVy;
+      state.springVx += ax * dt;
+      state.springVy += ay * dt;
+      state.x += state.springVx * dt;
+      state.y += state.springVy * dt;
+
+      state.vx = lerp(state.vx, state.x - prevX, 0.25);
+      state.vy = lerp(state.vy, state.y - prevY, 0.25);
 
       // 4. Render 3D Hand Mesh + WebGL Frosted-Glass Per-Pixel Z-Depth Blur
       const rendered3D = hand3D.renderFrame({
@@ -615,8 +768,10 @@ export default function FrostedGlassCanvas({
         vy: state.vy,
         hoverTarget: state.hoverTarget,
         isLeftDown: state.isLeftDown,
+        isLeftDraggingGlass: state.isLeftDraggingGlass,
         leftImpactCount: state.leftImpactCount,
         isRightActive,
+        inkMode: inkModeRef.current,
       });
 
       // 5. Composite persistent Ink Marks + Live 3D Frosted Hand onto unified mix-blend-difference canvas
@@ -626,7 +781,6 @@ export default function FrostedGlassCanvas({
       displayCtx.drawImage(inkBuffer, 0, 0, width, height);
 
       if (rendered3D) {
-        // Subtle frosted separation rim so 3D hand stays visible when floating above dense black ink
         displayCtx.globalCompositeOperation = "destination-out";
         displayCtx.globalAlpha = 0.18;
         displayCtx.drawImage(hand3D.canvas, 0, 0, width, height);
@@ -669,7 +823,7 @@ export default function FrostedGlassCanvas({
       {/* Subtle etched satin glass grain */}
       <div className="satin-grain pointer-events-none absolute inset-0 z-20 opacity-[0.055] mix-blend-multiply" />
 
-      {/* Minimalist pointer dot */}
+      {/* Minimalist instant pointer dot leading the 3D hand */}
       <div
         ref={cursorDotRef}
         className="pointer-events-none absolute top-0 left-0 z-20 -mt-[3px] -ml-[3px] hidden h-[6px] w-[6px] rounded-full bg-[#f2f3f4] opacity-0 mix-blend-difference md:block"

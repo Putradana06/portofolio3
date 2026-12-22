@@ -13,8 +13,10 @@ export interface Hand3DFrameInput {
   vy: number;
   hoverTarget: "none" | "point" | "danger";
   isLeftDown: boolean;
+  isLeftDraggingGlass: boolean;
   leftImpactCount: number;
   isRightActive: boolean;
+  inkMode: boolean;
 }
 
 const BONE_CHAINS: string[][] = [
@@ -64,10 +66,12 @@ type FingerId = "thumb" | "index" | "middle" | "ring" | "pinky";
 interface FingerDynamicConfig {
   id: FingerId;
   prefix: string;
-  splayAbduct: number; // 3D local-Y abduction angle when fingers spread apart
+  restAdduct: number;
+  splayAbduct: number;
+  clawAbduct: number;
   stiffness: number;
   damping: number;
-  impactKick: number;  // Initial outward velocity impulse when hand slaps/lands on glass
+  impactKick: number;
   phase: number;
 }
 
@@ -75,62 +79,77 @@ const FINGER_CONFIGS: FingerDynamicConfig[] = [
   {
     id: "thumb",
     prefix: "thumb",
-    splayAbduct: -0.34,
-    stiffness: 235,
-    damping: 26.5,
-    impactKick: 26.5,
+    restAdduct: -0.025,
+    splayAbduct: -0.35,
+    clawAbduct: -0.15,
+    stiffness: 232,
+    damping: 26.0,
+    impactKick: 26.8,
     phase: 0.4,
   },
   {
     id: "index",
     prefix: "index-finger",
+    restAdduct: -0.035,
     splayAbduct: -0.26,
-    stiffness: 228,
-    damping: 25.8,
-    impactKick: 25.5,
+    clawAbduct: -0.16,
+    stiffness: 225,
+    damping: 25.4,
+    impactKick: 25.8,
     phase: 1.9,
   },
   {
     id: "middle",
     prefix: "middle-finger",
-    splayAbduct: -0.035,
-    stiffness: 222,
-    damping: 25.2,
-    impactKick: 24.5,
+    restAdduct: -0.006,
+    splayAbduct: -0.03,
+    clawAbduct: -0.02,
+    stiffness: 218,
+    damping: 24.8,
+    impactKick: 24.8,
     phase: 3.5,
   },
   {
     id: "ring",
     prefix: "ring-finger",
+    restAdduct: 0.032,
     splayAbduct: 0.22,
-    stiffness: 214,
-    damping: 24.6,
-    impactKick: 25.5,
+    clawAbduct: 0.14,
+    stiffness: 210,
+    damping: 24.2,
+    impactKick: 25.8,
     phase: 5.1,
   },
   {
     id: "pinky",
     prefix: "pinky-finger",
-    splayAbduct: 0.41,
-    stiffness: 206,
-    damping: 24.0,
-    impactKick: 27.0,
+    restAdduct: 0.065,
+    splayAbduct: 0.4,
+    clawAbduct: 0.27,
+    stiffness: 202,
+    damping: 23.6,
+    impactKick: 27.2,
     phase: 2.7,
   },
 ];
 
-// Pass 1: Hardware-skinned 3D hand shader writing optical density (R) & per-pixel Z-depth blur factor (G)
+// Pass 1 (Native 2x Retina + 4x MSAA): Hardware-skinned 3D hand + receding 3D forearm + true 3D normals
 const HAND_DEPTH_VERTEX = /* glsl */ `
   #include <common>
   #include <skinning_pars_vertex>
 
   attribute float aWristFade;
+  attribute float aArmBlurBoost;
+
   varying float vWristFade;
+  varying float vArmBlurBoost;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
 
   void main() {
     vWristFade = aWristFade;
+    vArmBlurBoost = aArmBlurBoost;
+
     vec3 objectNormal = vec3(normal);
 
     #include <skinbase_vertex>
@@ -141,9 +160,9 @@ const HAND_DEPTH_VERTEX = /* glsl */ `
 
     vec4 worldPosition = modelMatrix * vec4(transformed, 1.0);
 
-    // Physical frosted glass pane sits at Z = 0: skin pressing into Z > 0 flattens against the glass!
+    // Physical frosted glass pane sits at Z = 0: front contact pads flatten onto glass while preserving 3D normals
     if (worldPosition.z > 0.0) {
-      worldPosition.z *= 0.08;
+      worldPosition.z *= 0.02;
     }
 
     vWorldPos = worldPosition.xyz;
@@ -152,41 +171,40 @@ const HAND_DEPTH_VERTEX = /* glsl */ `
   }
 `;
 
+// Pass 1 Fragment: True 3D Z-depth + 3D cylindrical surface curvature (no fake white lines or internal gray patches!)
+// Contact pads remain solid #000000 while rounded 3D finger sides, knuckle webs, thumb arch & forearm recede in 3D depth
 const HAND_DEPTH_FRAGMENT = /* glsl */ `
   precision highp float;
 
   uniform float uMaxGlassDepth;
-  uniform float uPressContrast;
 
   varying float vWristFade;
+  varying float vArmBlurBoost;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
 
   void main() {
     if (vWristFade <= 0.002) discard;
 
-    // Real 3D Euclidean distance behind the Z = 0 frosted glass plane
-    float distFromGlass = max(0.0, -vWorldPos.z) / max(uMaxGlassDepth, 0.0001);
+    // Real 3D Z-distance behind the Z = 0 frosted glass pane
+    float rawDist = max(0.0, -vWorldPos.z) / max(uMaxGlassDepth, 0.0001);
 
-    // Subtle 3D anatomical surface relief so curled phalanges & thumb folds retain dimensional shading
+    // True 3D cylindrical curvature: rounded sides of 3D fingers, thumb saddle & palm thickness curve away in -Z
     vec3 n = normalize(vWorldNormal);
-    float facingGlass = clamp(dot(n, vec3(0.0, 0.12, 1.0)), 0.0, 1.0);
-    float reliefDepth = distFromGlass + (1.0 - facingGlass) * 0.14 * (1.0 - uPressContrast * 0.45);
+    float facingGlass = clamp(dot(n, vec3(0.0, 0.06, 1.0)), 0.0, 1.0);
+    float cylDepth = pow(1.0 - facingGlass, 1.75) * 0.25;
 
-    float blurNorm = clamp(pow(clamp(reliefDepth, 0.0, 1.35), 0.82), 0.0, 1.0);
+    float distFromGlass = max(rawDist + cylDepth, vArmBlurBoost);
+    float blurNorm = clamp(pow(clamp(distFromGlass, 0.0, 1.35), 0.88), 0.0, 1.0);
 
-    // Optical transmittance: touching glass = near-solid 1.0 (#000000), receding into mist = softer charcoal
-    float baseDensity = mix(1.0, 0.68, clamp(distFromGlass * 0.82, 0.0, 1.0));
-    // Subtle crease relief inside curled fist/knuckles
-    float reliefShade = mix(0.86, 1.0, facingGlass);
-    float density = clamp(baseDensity * mix(reliefShade, 1.0, uPressContrast * 0.65), 0.0, 1.0);
+    // Uniform solid black density across the 3D hand core (zero internal gray patches or white lines)
+    float density = mix(1.0, 0.88, clamp(rawDist * 0.80, 0.0, 1.0));
 
-    float alpha = smoothstep(0.0, 1.0, vWristFade);
-    gl_FragColor = vec4(density * alpha, blurNorm, 0.0, alpha);
+    float alpha = clamp(vWristFade, 0.0, 1.0);
+    gl_FragColor = vec4(density * alpha, blurNorm * alpha, 0.0, alpha);
   }
 `;
 
-// Pass 2 & 3: Full-screen quad vertex shader
 const QUAD_VERTEX = /* glsl */ `
   varying vec2 vUv;
   void main() {
@@ -195,19 +213,17 @@ const QUAD_VERTEX = /* glsl */ `
   }
 `;
 
-// Energy-conserving Scatter-PSF variable depth frosted-glass blur (zero halo around sharp Z=0 fingertips!)
-const FROSTED_BLUR_FRAGMENT = /* glsl */ `
+// Pass 2 & 3 (0.65x Diffusion Pyramid): Energy-conserving variable-depth 3D frosted scatter blur
+const FROSTED_DIFFUSION_FRAGMENT = /* glsl */ `
   precision highp float;
 
   uniform sampler2D tInput;
-  uniform vec2 uTexelStep;   // (1/w, 0) for Horizontal pass; (0, 1/h) for Vertical pass
-  uniform float uMaxSigmaPx; // Max Gaussian sigma in pixels for deepest 3D parts
-  uniform float uIsFinalPass;
+  uniform vec2 uTexelStep;
+  uniform float uMaxSigmaPx;
 
   varying vec2 vUv;
 
   float gaussianNormSum(float sigma, float stepScale) {
-    // Analytic + discrete correction so small sigmas (< 1.5px) conserve exact 1.0 unity energy
     float s = 1.0;
     for (int i = 1; i <= 12; i++) {
       float x = float(i) * stepScale;
@@ -217,9 +233,32 @@ const FROSTED_BLUR_FRAGMENT = /* glsl */ `
   }
 
   void main() {
-    // Step spacing covers up to +-24px at 12 taps per side (25 taps total)
-    float stepPx = max(1.0, uMaxSigmaPx * 0.19);
-    vec2 stepUv = uTexelStep * stepPx;
+    float stepPx = max(0.95, uMaxSigmaPx * 0.12);
+
+    // Evaluate smooth local 3D depth-blur field so all 25 gather taps share one energy-conserving sigma
+    vec4 centerSample = texture2D(tInput, vUv);
+    float fieldBlurNum = 0.0;
+    float fieldBlurDen = 0.0;
+    float wideDenom = max(uMaxSigmaPx * uMaxSigmaPx * 0.85, 1.0);
+
+    for (int j = -12; j <= 12; j += 2) {
+      float dj = float(j) * stepPx;
+      vec4 sj = texture2D(tInput, vUv + uTexelStep * dj);
+      if (sj.a > 0.0005) {
+        float sb = clamp(sj.g / sj.a, 0.0, 1.0);
+        float fw = sj.a * exp(-0.5 * (dj * dj) / wideDenom);
+        fieldBlurNum += sb * fw;
+        fieldBlurDen += fw;
+      }
+    }
+
+    float neighborBlur = fieldBlurDen > 0.0001 ? clamp(fieldBlurNum / fieldBlurDen, 0.0, 1.0) : 0.65;
+    float localBlur = centerSample.a > 0.02
+      ? mix(neighborBlur, clamp(centerSample.g / centerSample.a, 0.0, 1.0), clamp(centerSample.a, 0.0, 1.0) * 0.78)
+      : neighborBlur;
+
+    float sigma = mix(0.65, uMaxSigmaPx, localBlur);
+    float normSum = gaussianNormSum(sigma, stepPx);
 
     float accumDensity = 0.0;
     float accumBlurWeighted = 0.0;
@@ -227,33 +266,49 @@ const FROSTED_BLUR_FRAGMENT = /* glsl */ `
 
     for (int i = -12; i <= 12; i++) {
       float dPx = float(i) * stepPx;
-      vec2 sampleUv = vUv + uTexelStep * dPx;
-      vec4 s = texture2D(tInput, sampleUv);
+      vec4 s = texture2D(tInput, vUv + uTexelStep * dPx);
+      float w = exp(-0.5 * (dPx * dPx) / (sigma * sigma)) / normSum;
 
-      if (s.r > 0.0005) {
-        // Each 3D point scatters light according to its OWN Z-depth behind the frosted glass!
-        float sigma = mix(0.85, uMaxSigmaPx, clamp(s.g, 0.0, 1.0));
-        float w = exp(-0.5 * (dPx * dPx) / (sigma * sigma)) / gaussianNormSum(sigma, stepPx);
-        // Also add subtle 18% internal satin glass bloom halo on pressed contact zones
-        float haloSigma = max(sigma, 4.2);
-        float wHalo = exp(-0.5 * (dPx * dPx) / (haloSigma * haloSigma)) / gaussianNormSum(haloSigma, stepPx);
-        float totalW = mix(w, wHalo, 0.16);
-
-        accumDensity += s.r * totalW;
-        accumBlurWeighted += s.g * s.r * totalW;
-        accumWeight += s.r * totalW;
+      accumDensity += s.r * w;
+      if (s.a > 0.0005) {
+        float sb = clamp(s.g / s.a, 0.0, 1.0);
+        accumBlurWeighted += sb * s.a * w;
+        accumWeight += s.a * w;
       }
     }
 
     float outDensity = clamp(accumDensity, 0.0, 1.0);
-    float outBlur = accumWeight > 0.0005 ? clamp(accumBlurWeighted / accumWeight, 0.0, 1.0) : 0.0;
+    float outBlur = accumWeight > 0.0005 ? clamp(accumBlurWeighted / accumWeight, 0.0, 1.0) : localBlur;
+    gl_FragColor = vec4(outDensity, outBlur * outDensity, 0.0, outDensity);
+  }
+`;
 
-    if (uIsFinalPass > 0.5) {
-      // Output #F2F3F4 difference-source RGB so mix-blend-mode: difference on #ECEEEF renders pure #000000 black!
-      gl_FragColor = vec4(vec3(0.949, 0.953, 0.957), outDensity);
-    } else {
-      gl_FragColor = vec4(outDensity, outBlur, 0.0, outDensity);
-    }
+// Pass 4 (Native 2x Retina Final Composite): Crisp satin glass contact on Z=0 pads with organic 3D volumetric
+// depth-of-field roll-off along rounded 3D finger cylinders, knuckle webs, palm thickness & receding 3D forearm
+const COMPOSITE_HD_FRAGMENT = /* glsl */ `
+  precision highp float;
+
+  uniform sampler2D tSharpHD;
+  uniform sampler2D tBlurred;
+
+  varying vec2 vUv;
+
+  void main() {
+    vec4 sharp = texture2D(tSharpHD, vUv);
+    vec4 blurred = texture2D(tBlurred, vUv);
+
+    float localBlur = sharp.a > 0.02
+      ? clamp(sharp.g / sharp.a, 0.0, 1.0)
+      : (blurred.a > 0.0005 ? clamp(blurred.g / blurred.a, 0.0, 1.0) : 0.0);
+
+    // Retains subtle frosted-glass optical softness (~14%) even at Z=0 contact so it never looks like a flat 2D sticker,
+    // transitioning smoothly into full 3D depth-of-field diffusion along rounded 3D sides, webs & receding forearm
+    float contactSharpness = (1.0 - smoothstep(0.015, 0.22, localBlur)) * 0.86;
+
+    float richBlurred = clamp(pow(blurred.r, 0.88) * 1.04, 0.0, 1.0);
+    float finalAlpha = clamp(mix(richBlurred, sharp.r, contactSharpness), 0.0, 1.0);
+
+    gl_FragColor = vec4(vec3(0.949, 0.953, 0.957), finalAlpha);
   }
 `;
 
@@ -263,6 +318,11 @@ function lerp(a: number, b: number, t: number): number {
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 export class Hand3DGlassRenderer {
@@ -283,35 +343,43 @@ export class Hand3DGlassRenderer {
 
   private handMaterial: THREE.ShaderMaterial;
   private blurMaterial: THREE.ShaderMaterial;
-  private quadScene: THREE.Scene;
+  private compositeMaterial: THREE.ShaderMaterial;
+
+  private quadSceneBlur: THREE.Scene;
+  private quadSceneComposite: THREE.Scene;
   private quadCam: THREE.OrthographicCamera;
 
-  private rtHand: THREE.WebGLRenderTarget;
+  // Full 2x Retina 4x-MSAA target + Half-res gap-free diffusion pyramid
+  private rtHandHD: THREE.WebGLRenderTarget;
   private rtBlurH: THREE.WebGLRenderTarget;
+  private rtBlurV: THREE.WebGLRenderTarget;
 
   private isReady = false;
   private disposed = false;
 
-  private rtWidth = 1;
-  private rtHeight = 1;
+  private hdWidth = 1;
+  private hdHeight = 1;
+  private blurWidth = 1;
+  private blurHeight = 1;
 
-  // Dynamic 3D animation state
   private wPoint = 0;
   private wFist = 0;
+  private wClaw = 0;
   private pressDepth = 0;
-  private pitchX = 0.08;
+  private pitchX = -0.12;
   private yawY = 0;
-  private rollZ = -0.05;
-  private handZ = -0.055;
+  private rollZ = 0.125;
+  private handZ = -0.025;
 
-  // Per-finger 3D spring splay & left-click landing splay-and-return impulse state
   private fingerSplay: number[] = [0, 0, 0, 0, 0];
   private fingerSplayVel: number[] = [0, 0, 0, 0, 0];
   private lastImpactCount = 0;
   private impactAge = 10;
+  private fistPunchVel = 0;
+  private fistPunchOffset = 0;
+  private wasFistDown = false;
   private slideShear = 0;
 
-  // Reusable math scratch objects (zero GC allocations per frame)
   private tmpQuat = new THREE.Quaternion();
   private tmpEuler = new THREE.Euler(0, 0, 0, "XYZ");
   private tmpVecA = new THREE.Vector3();
@@ -339,7 +407,6 @@ export class Hand3DGlassRenderer {
     this.handRoot = new THREE.Group();
     this.scene.add(this.handRoot);
 
-    // Pure proper 3D basis rotation mapping left-hand.glb (+Z->+X_right, -Y->+Y_up, +X->+Z_towards_glass)
     this.modelOrient = new THREE.Group();
     const basisMat = new THREE.Matrix4().makeBasis(
       new THREE.Vector3(0, 0, 1),
@@ -349,13 +416,12 @@ export class Hand3DGlassRenderer {
     this.modelOrient.quaternion.setFromRotationMatrix(basisMat);
     this.handRoot.add(this.modelOrient);
 
-    // Reference markers in model space for palm center & fist center
     this.palmCenterMarker = new THREE.Object3D();
-    this.palmCenterMarker.position.set(0.012, -0.004, 0.004);
+    this.palmCenterMarker.position.set(0.014, 0.012, 0.005);
     this.modelOrient.add(this.palmCenterMarker);
 
     this.fistCenterMarker = new THREE.Object3D();
-    this.fistCenterMarker.position.set(0.016, -0.008, 0.006);
+    this.fistCenterMarker.position.set(0.016, -0.006, 0.006);
     this.modelOrient.add(this.fistCenterMarker);
 
     this.handMaterial = new THREE.ShaderMaterial({
@@ -363,7 +429,6 @@ export class Hand3DGlassRenderer {
       fragmentShader: HAND_DEPTH_FRAGMENT,
       uniforms: {
         uMaxGlassDepth: { value: 0.05 },
-        uPressContrast: { value: 0.0 },
       },
       transparent: true,
       depthTest: true,
@@ -373,39 +438,541 @@ export class Hand3DGlassRenderer {
 
     this.blurMaterial = new THREE.ShaderMaterial({
       vertexShader: QUAD_VERTEX,
-      fragmentShader: FROSTED_BLUR_FRAGMENT,
+      fragmentShader: FROSTED_DIFFUSION_FRAGMENT,
       uniforms: {
         tInput: { value: null },
         uTexelStep: { value: new THREE.Vector2(1 / 512, 0) },
-        uMaxSigmaPx: { value: 14.0 },
-        uIsFinalPass: { value: 0.0 },
+        uMaxSigmaPx: { value: 12.0 },
       },
       transparent: true,
       depthTest: false,
       depthWrite: false,
     });
 
-    this.quadScene = new THREE.Scene();
+    this.compositeMaterial = new THREE.ShaderMaterial({
+      vertexShader: QUAD_VERTEX,
+      fragmentShader: COMPOSITE_HD_FRAGMENT,
+      uniforms: {
+        tSharpHD: { value: null },
+        tBlurred: { value: null },
+      },
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+
     this.quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const quadGeo = new THREE.PlaneGeometry(2, 2);
-    const quadMesh = new THREE.Mesh(quadGeo, this.blurMaterial);
-    this.quadScene.add(quadMesh);
 
-    const rtOpts: THREE.RenderTargetOptions = {
+    this.quadSceneBlur = new THREE.Scene();
+    this.quadSceneBlur.add(new THREE.Mesh(quadGeo, this.blurMaterial));
+
+    this.quadSceneComposite = new THREE.Scene();
+    this.quadSceneComposite.add(new THREE.Mesh(quadGeo, this.compositeMaterial));
+
+    // Native Retina RenderTarget with 4x WebGL2 Hardware MSAA for razor-sharp HD silhouettes!
+    this.rtHandHD = new THREE.WebGLRenderTarget(512, 512, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
       type: THREE.UnsignedByteType,
       depthBuffer: true,
       stencilBuffer: false,
-    };
-    this.rtHand = new THREE.WebGLRenderTarget(512, 512, rtOpts);
-    this.rtBlurH = new THREE.WebGLRenderTarget(512, 512, {
-      ...rtOpts,
-      depthBuffer: false,
+      samples: 4,
     });
 
+    const blurRtOpts: THREE.RenderTargetOptions = {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: false,
+      stencilBuffer: false,
+    };
+    this.rtBlurH = new THREE.WebGLRenderTarget(320, 320, blurRtOpts);
+    this.rtBlurV = new THREE.WebGLRenderTarget(320, 320, blurRtOpts);
+
     this.loadModel();
+  }
+
+  /**
+   * 1. Enlarges all 5 fingers radially around their 3D bone segments for fuller, natural adult proportions.
+   * 2. Extrudes a seamless 14-ring 3D anatomical forearm from the wrist cuff boundary loop.
+   * 3. Applies 1-level Curved Phong / PN-Triangle Subdivision (~3,500 -> ~14,100 curved triangles)
+   *    so finger tips, thumb curves, and knuckles are ultra-smooth Retina HD with zero polygon facets!
+   */
+  private buildHDSubdividedHandAndForearm(mesh: THREE.SkinnedMesh): void {
+    const geo = mesh.geometry;
+    const posAttr = geo.attributes.position;
+    const skinIdxAttr = geo.attributes.skinIndex;
+    const skinWgtAttr = geo.attributes.skinWeight;
+    const indexAttr = geo.index;
+    const skeleton = mesh.skeleton;
+
+    if (!posAttr || !skinIdxAttr || !skinWgtAttr || !indexAttr || !skeleton) {
+      return;
+    }
+
+    let wristBoneIdx = 0;
+    const boneNameToIdx = new Map<string, number>();
+    const boneBindPos: THREE.Vector3[] = new Array(skeleton.bones.length);
+    const invMat = new THREE.Matrix4();
+
+    for (let b = 0; b < skeleton.bones.length; b++) {
+      const bName = skeleton.bones[b].name;
+      boneNameToIdx.set(bName, b);
+      if (bName === "wrist") {
+        wristBoneIdx = b;
+      }
+      if (skeleton.boneInverses && skeleton.boneInverses[b]) {
+        invMat.copy(skeleton.boneInverses[b]).invert();
+        boneBindPos[b] = new THREE.Vector3().setFromMatrixPosition(invMat);
+      } else {
+        boneBindPos[b] = skeleton.bones[b].position.clone();
+      }
+    }
+
+    const childBoneMap = new Map<number, number>();
+    const parentBoneMap = new Map<number, number>();
+    for (const chain of BONE_CHAINS) {
+      for (let k = 0; k < chain.length - 1; k++) {
+        const pIdx = boneNameToIdx.get(chain[k]);
+        const cIdx = boneNameToIdx.get(chain[k + 1]);
+        if (pIdx !== undefined && cIdx !== undefined) {
+          childBoneMap.set(pIdx, cIdx);
+          parentBoneMap.set(cIdx, pIdx);
+        }
+      }
+    }
+
+    const origVertCount = posAttr.count;
+    const positions: number[] = new Array(origVertCount * 3);
+    const skinIndices: number[] = new Array(origVertCount * 4);
+    const skinWeights: number[] = new Array(origVertCount * 4);
+    const fades: number[] = new Array(origVertCount);
+    const blurBoosts: number[] = new Array(origVertCount);
+
+    for (let i = 0; i < origVertCount; i++) {
+      let x = posAttr.getX(i);
+      let y = posAttr.getY(i);
+      let z = posAttr.getZ(i);
+
+      const s0 = skinIdxAttr.getX(i);
+      const s1 = skinIdxAttr.getY(i);
+      const s2 = skinIdxAttr.getZ(i);
+      const s3 = skinIdxAttr.getW(i);
+
+      const w0 = skinWgtAttr.getX(i);
+      const w1 = skinWgtAttr.getY(i);
+      const w2 = skinWgtAttr.getZ(i);
+      const w3 = skinWgtAttr.getW(i);
+
+      // Smooth skin-weight-blended 3D radial finger enlargement around each phalanx bone axis
+      const bSlots = [s0, s1, s2, s3];
+      const wSlots = [w0, w1, w2, w3];
+      let dx = 0;
+      let dy = 0;
+      let dz = 0;
+
+      for (let k = 0; k < 4; k++) {
+        const w = wSlots[k];
+        if (w <= 0.001) continue;
+        const bIdx = bSlots[k];
+        const bone = skeleton.bones[bIdx];
+        if (!bone) continue;
+        const nm = bone.name;
+
+        const isThumbMeta = nm === "thumb-metacarpal";
+        const isPhalanxOrTip = nm.includes("phalanx") || nm.includes("tip");
+        if (!isThumbMeta && !isPhalanxOrTip) continue;
+
+        const segIdx = nm.includes("tip") ? parentBoneMap.get(bIdx) : bIdx;
+        if (segIdx === undefined) continue;
+        const childIdx = childBoneMap.get(segIdx);
+        if (childIdx === undefined) continue;
+
+        const segName = skeleton.bones[segIdx].name;
+        const pA = boneBindPos[segIdx];
+        const pB = boneBindPos[childIdx];
+
+        const sx = pB.x - pA.x;
+        const sy = pB.y - pA.y;
+        const sz = pB.z - pA.z;
+        const sLen = Math.hypot(sx, sy, sz) + 1e-6;
+        const ax = sx / sLen;
+        const ay = sy / sLen;
+        const az = sz / sLen;
+
+        const rx = x - pA.x;
+        const ry = y - pA.y;
+        const rz = z - pA.z;
+        const projDist = rx * ax + ry * ay + rz * az;
+        const tRaw = projDist / sLen;
+
+        const radX = rx - ax * projDist;
+        const radY = ry - ay * projDist;
+        const radZ = rz - az * projDist;
+
+        let extraRad = 0.055;
+        let extraLen = 0.0;
+        if (segName === "thumb-metacarpal") {
+          extraRad = 0.01 + 0.045 * smoothstep(0.1, 0.95, tRaw);
+        } else if (segName.includes("proximal") && !segName.includes("thumb")) {
+          extraRad = 0.032 + 0.023 * smoothstep(-0.1, 0.55, tRaw);
+        } else if (segName.includes("distal")) {
+          extraRad = 0.055 + 0.013 * clamp(tRaw, 0, 1.3);
+          if (tRaw > 0.25) {
+            extraLen = 0.001 * clamp(tRaw - 0.25, 0, 1.2);
+          }
+        }
+
+        dx += w * (radX * extraRad + ax * extraLen);
+        dy += w * (radY * extraRad + ay * extraLen);
+        dz += w * (radZ * extraRad + az * extraLen);
+      }
+
+      x += dx;
+      y += dy;
+      z += dz;
+
+      // Smooth anatomical wrist bend below the palm heel (y > 0.044) into the receding 3D forearm
+      if (y > 0.044) {
+        const tCuff = (y - 0.044) / (0.0783 - 0.044);
+        x -= 0.022 * Math.pow(tCuff, 1.3);
+        z += 0.008 * Math.pow(tCuff, 1.2);
+      }
+
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = z;
+
+      skinIndices[i * 4] = s0;
+      skinIndices[i * 4 + 1] = s1;
+      skinIndices[i * 4 + 2] = s2;
+      skinIndices[i * 4 + 3] = s3;
+
+      skinWeights[i * 4] = w0;
+      skinWeights[i * 4 + 1] = w1;
+      skinWeights[i * 4 + 2] = w2;
+      skinWeights[i * 4 + 3] = w3;
+
+      const cuffT = smoothstep(0.046, 0.078, y);
+      fades[i] = 1.0 - 0.34 * cuffT;
+      blurBoosts[i] = 0.55 * cuffT;
+    }
+
+    const origIdxCount = indexAttr.count;
+    const indices: number[] = new Array(origIdxCount);
+    for (let i = 0; i < origIdxCount; i++) {
+      indices[i] = indexAttr.getX(i);
+    }
+
+    // Detect open wrist cuff boundary edges (ym > 0.065) and extrude 14 smooth forearm rings
+    const edgeCount = new Map<string, number>();
+    const directedSet = new Set<string>();
+    for (let t = 0; t < origIdxCount; t += 3) {
+      const a = indices[t];
+      const b = indices[t + 1];
+      const c = indices[t + 2];
+      const pairs: [number, number][] = [
+        [a, b],
+        [b, c],
+        [c, a],
+      ];
+      for (const [u, v] of pairs) {
+        const minI = u < v ? u : v;
+        const maxI = u < v ? v : u;
+        const key = `${minI}_${maxI}`;
+        edgeCount.set(key, (edgeCount.get(key) || 0) + 1);
+        directedSet.add(`${u}_${v}`);
+      }
+    }
+
+    const wristEdges: [number, number][] = [];
+    const wristVertSet = new Set<number>();
+    edgeCount.forEach((cnt, key) => {
+      if (cnt !== 1) return;
+      const [sMin, sMax] = key.split("_");
+      const iMin = Number(sMin);
+      const iMax = Number(sMax);
+      if (positions[iMin * 3 + 1] > 0.065 && positions[iMax * 3 + 1] > 0.065) {
+        const u = directedSet.has(`${iMin}_${iMax}`) ? iMin : iMax;
+        const v = u === iMin ? iMax : iMin;
+        wristEdges.push([u, v]);
+        wristVertSet.add(u);
+        wristVertSet.add(v);
+      }
+    });
+
+    const wristVerts = Array.from(wristVertSet);
+    if (wristVerts.length > 0 && wristEdges.length > 0) {
+      let cx = 0;
+      let cz = 0;
+      for (const vi of wristVerts) {
+        cx += positions[vi * 3];
+        cz += positions[vi * 3 + 2];
+      }
+      cx /= wristVerts.length;
+      cz /= wristVerts.length;
+
+      const RINGS = 14;
+      const ARM_LEN_Y = 0.185;
+      const ARM_RECEDE_X = -0.088;
+      const ARM_OFFSET_Z = 0.036;
+
+      const ringMap = new Map<number, number[]>();
+      for (const vi of wristVerts) {
+        ringMap.set(vi, [vi]);
+      }
+
+      let nextVertIdx = origVertCount;
+      for (let r = 1; r <= RINGS; r++) {
+        const s = r / RINGS;
+        const swell = 1.0 + 0.14 * Math.sin(Math.PI * Math.pow(s, 0.85));
+        const dy = ARM_LEN_Y * s;
+        const dx = ARM_RECEDE_X * Math.pow(s, 1.08);
+        const dz = ARM_OFFSET_Z * Math.pow(s, 1.05);
+
+        const fadeVal = 0.66 * Math.pow(1.0 - s, 1.4);
+        const blurVal = clamp(0.6 + 0.4 * Math.pow(s, 0.75), 0, 1);
+
+        for (const vi of wristVerts) {
+          const x0 = positions[vi * 3];
+          const y0 = positions[vi * 3 + 1];
+          const z0 = positions[vi * 3 + 2];
+
+          const px = cx + (x0 - cx) * swell + dx;
+          const py = y0 + dy;
+          const pz = cz + (z0 - cz) * swell + dz;
+
+          positions.push(px, py, pz);
+          skinIndices.push(wristBoneIdx, 0, 0, 0);
+          skinWeights.push(1, 0, 0, 0);
+          fades.push(fadeVal);
+          blurBoosts.push(blurVal);
+
+          ringMap.get(vi)!.push(nextVertIdx);
+          nextVertIdx += 1;
+        }
+      }
+
+      for (const [u, v] of wristEdges) {
+        const uRings = ringMap.get(u)!;
+        const vRings = ringMap.get(v)!;
+        for (let r = 0; r < RINGS; r++) {
+          const u0 = uRings[r];
+          const u1 = uRings[r + 1];
+          const v0 = vRings[r];
+          const v1 = vRings[r + 1];
+          indices.push(v0, u0, u1);
+          indices.push(v0, u1, v1);
+        }
+      }
+    }
+
+    // Compute welded smooth vertex normals across UV seams so PN-curved subdivision never cracks!
+    const baseVCount = positions.length / 3;
+    const smoothNorms = new Float32Array(baseVCount * 3);
+    const posGroupMap = new Map<string, number[]>();
+
+    for (let i = 0; i < baseVCount; i++) {
+      const qx = Math.round(positions[i * 3] * 10000);
+      const qy = Math.round(positions[i * 3 + 1] * 10000);
+      const qz = Math.round(positions[i * 3 + 2] * 10000);
+      const key = `${qx}_${qy}_${qz}`;
+      const list = posGroupMap.get(key);
+      if (list) list.push(i);
+      else posGroupMap.set(key, [i]);
+    }
+
+    for (let t = 0; t < indices.length; t += 3) {
+      const a = indices[t];
+      const b = indices[t + 1];
+      const c = indices[t + 2];
+      const ax = positions[a * 3],
+        ay = positions[a * 3 + 1],
+        az = positions[a * 3 + 2];
+      const abx = positions[b * 3] - ax,
+        aby = positions[b * 3 + 1] - ay,
+        abz = positions[b * 3 + 2] - az;
+      const acx = positions[c * 3] - ax,
+        acy = positions[c * 3 + 1] - ay,
+        acz = positions[c * 3 + 2] - az;
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      for (const vi of [a, b, c]) {
+        smoothNorms[vi * 3] += nx;
+        smoothNorms[vi * 3 + 1] += ny;
+        smoothNorms[vi * 3 + 2] += nz;
+      }
+    }
+
+    posGroupMap.forEach((grp) => {
+      let nx = 0,
+        ny = 0,
+        nz = 0;
+      for (const idx of grp) {
+        nx += smoothNorms[idx * 3];
+        ny += smoothNorms[idx * 3 + 1];
+        nz += smoothNorms[idx * 3 + 2];
+      }
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+      for (const idx of grp) {
+        smoothNorms[idx * 3] = nx;
+        smoothNorms[idx * 3 + 1] = ny;
+        smoothNorms[idx * 3 + 2] = nz;
+      }
+    });
+
+    // 1-Level Curved Phong / PN-Triangle Midpoint Subdivision (4x smoother curved HD fingers!)
+    const normList: number[] = Array.from(smoothNorms);
+    const midCache = new Map<string, number>();
+
+    const getCurvedMidpoint = (i0: number, i1: number): number => {
+      const minI = i0 < i1 ? i0 : i1;
+      const maxI = i0 < i1 ? i1 : i0;
+      const key = `${minI}_${maxI}`;
+      const cached = midCache.get(key);
+      if (cached !== undefined) return cached;
+
+      const p0x = positions[i0 * 3],
+        p0y = positions[i0 * 3 + 1],
+        p0z = positions[i0 * 3 + 2];
+      const p1x = positions[i1 * 3],
+        p1y = positions[i1 * 3 + 1],
+        p1z = positions[i1 * 3 + 2];
+      const n0x = normList[i0 * 3],
+        n0y = normList[i0 * 3 + 1],
+        n0z = normList[i0 * 3 + 2];
+      const n1x = normList[i1 * 3],
+        n1y = normList[i1 * 3 + 1],
+        n1z = normList[i1 * 3 + 2];
+
+      const mx = 0.5 * (p0x + p1x);
+      const my = 0.5 * (p0y + p1y);
+      const mz = 0.5 * (p0z + p1z);
+
+      // Project midpoint onto tangent planes of both endpoints for organic rounded curvature
+      const dot0 = (mx - p0x) * n0x + (my - p0y) * n0y + (mz - p0z) * n0z;
+      const dot1 = (mx - p1x) * n1x + (my - p1y) * n1y + (mz - p1z) * n1z;
+      const cx = 0.5 * (mx - 0.5 * dot0 * n0x + (mx - 0.5 * dot1 * n1x));
+      const cy = 0.5 * (my - 0.5 * dot0 * n0y + (my - 0.5 * dot1 * n1y));
+      const cz = 0.5 * (mz - 0.5 * dot0 * n0z + (mz - 0.5 * dot1 * n1z));
+
+      const fx = 0.25 * mx + 0.75 * cx;
+      const fy = 0.25 * my + 0.75 * cy;
+      const fz = 0.25 * mz + 0.75 * cz;
+
+      let fnx = n0x + n1x;
+      let fny = n0y + n1y;
+      let fnz = n0z + n1z;
+      const fnLen = Math.hypot(fnx, fny, fnz) || 1;
+      fnx /= fnLen;
+      fny /= fnLen;
+      fnz /= fnLen;
+
+      // Merge & renormalize top-4 skin weights across edge endpoints
+      const weightMap = new Map<number, number>();
+      for (let k = 0; k < 4; k++) {
+        const bA = skinIndices[i0 * 4 + k];
+        const wA = skinWeights[i0 * 4 + k] * 0.5;
+        if (wA > 0) weightMap.set(bA, (weightMap.get(bA) || 0) + wA);
+
+        const bB = skinIndices[i1 * 4 + k];
+        const wB = skinWeights[i1 * 4 + k] * 0.5;
+        if (wB > 0) weightMap.set(bB, (weightMap.get(bB) || 0) + wB);
+      }
+      const sortedWeights = Array.from(weightMap.entries()).sort(
+        (a, b) => b[1] - a[1]
+      );
+      const topIdx = [0, 0, 0, 0];
+      const topWgt = [0, 0, 0, 0];
+      let wSum = 0;
+      for (let k = 0; k < Math.min(4, sortedWeights.length); k++) {
+        topIdx[k] = sortedWeights[k][0];
+        topWgt[k] = sortedWeights[k][1];
+        wSum += topWgt[k];
+      }
+      if (wSum > 1e-6) {
+        for (let k = 0; k < 4; k++) topWgt[k] /= wSum;
+      } else {
+        topWgt[0] = 1;
+      }
+
+      const newIdx = positions.length / 3;
+      positions.push(fx, fy, fz);
+      normList.push(fnx, fny, fnz);
+      skinIndices.push(topIdx[0], topIdx[1], topIdx[2], topIdx[3]);
+      skinWeights.push(topWgt[0], topWgt[1], topWgt[2], topWgt[3]);
+      fades.push(0.5 * (fades[i0] + fades[i1]));
+      blurBoosts.push(0.5 * (blurBoosts[i0] + blurBoosts[i1]));
+
+      midCache.set(key, newIdx);
+      return newIdx;
+    };
+
+    const baseTriCount = indices.length;
+    const subIndices: number[] = new Array(baseTriCount * 4);
+    let outPtr = 0;
+    for (let t = 0; t < baseTriCount; t += 3) {
+      const a = indices[t];
+      const b = indices[t + 1];
+      const c = indices[t + 2];
+      const ab = getCurvedMidpoint(a, b);
+      const bc = getCurvedMidpoint(b, c);
+      const ca = getCurvedMidpoint(c, a);
+
+      subIndices[outPtr++] = a;
+      subIndices[outPtr++] = ab;
+      subIndices[outPtr++] = ca;
+
+      subIndices[outPtr++] = b;
+      subIndices[outPtr++] = bc;
+      subIndices[outPtr++] = ab;
+
+      subIndices[outPtr++] = c;
+      subIndices[outPtr++] = ca;
+      subIndices[outPtr++] = bc;
+
+      subIndices[outPtr++] = ab;
+      subIndices[outPtr++] = bc;
+      subIndices[outPtr++] = ca;
+    }
+
+    const newGeo = new THREE.BufferGeometry();
+    newGeo.setAttribute(
+      "position",
+      new THREE.Float32BufferAttribute(positions, 3)
+    );
+    newGeo.setAttribute(
+      "normal",
+      new THREE.Float32BufferAttribute(normList, 3)
+    );
+    newGeo.setAttribute(
+      "skinIndex",
+      new THREE.Uint16BufferAttribute(skinIndices, 4)
+    );
+    newGeo.setAttribute(
+      "skinWeight",
+      new THREE.Float32BufferAttribute(skinWeights, 4)
+    );
+    newGeo.setAttribute(
+      "aWristFade",
+      new THREE.Float32BufferAttribute(fades, 1)
+    );
+    newGeo.setAttribute(
+      "aArmBlurBoost",
+      new THREE.Float32BufferAttribute(blurBoosts, 1)
+    );
+    newGeo.setIndex(subIndices);
+    newGeo.computeVertexNormals();
+
+    mesh.geometry = newGeo;
+    geo.dispose();
   }
 
   private loadModel(): void {
@@ -432,20 +999,8 @@ export class Hand3DGlassRenderer {
         const mesh = skinnedMesh as THREE.SkinnedMesh;
         mesh.frustumCulled = false;
 
-        // Bake smooth anatomical short-wrist alpha fade directly into bind-pose geometry vertices
-        const geo = mesh.geometry;
-        geo.computeVertexNormals();
-        const posAttr = geo.attributes.position;
-        const fadeArr = new Float32Array(posAttr.count);
-        for (let i = 0; i < posAttr.count; i++) {
-          const ym = posAttr.getY(i);
-          // Wrist base in left-hand.glb is ym = +0.0783, palm heel starts around ym = +0.040
-          const t = clamp((0.076 - ym) / (0.076 - 0.038), 0, 1);
-          fadeArr[i] = t * t * (3 - 2 * t);
-        }
-        geo.setAttribute("aWristFade", new THREE.BufferAttribute(fadeArr, 1));
+        this.buildHDSubdividedHandAndForearm(mesh);
 
-        // Re-parent flat WebXR bones into true hierarchical 3D finger chains while preserving world bind matrices!
         for (const chain of BONE_CHAINS) {
           for (let i = 1; i < chain.length; i++) {
             const parentBone = this.bones.get(chain[i - 1]);
@@ -456,7 +1011,6 @@ export class Hand3DGlassRenderer {
           }
         }
 
-        // Record post-attach local rest quaternions for every joint
         this.bones.forEach((bone, name) => {
           this.restQuats.set(name, bone.quaternion.clone());
           this.curEuler.set(name, new THREE.Vector3(0, 0, 0));
@@ -475,17 +1029,28 @@ export class Hand3DGlassRenderer {
 
   public resize(width: number, height: number, dpr: number): void {
     if (this.disposed || width <= 0 || height <= 0) return;
-    // Render WebGL blur buffer at 1x CSS resolution (up to 1.25x) for silky blur & ultra-low GPU cost
-    const renderScale = Math.min(dpr, 1.25);
-    const rw = Math.max(2, Math.floor(width * renderScale));
-    const rh = Math.max(2, Math.floor(height * renderScale));
 
-    if (rw !== this.rtWidth || rh !== this.rtHeight) {
-      this.rtWidth = rw;
-      this.rtHeight = rh;
-      this.renderer.setSize(rw, rh, false);
-      this.rtHand.setSize(rw, rh);
-      this.rtBlurH.setSize(rw, rh);
+    // Full 2.0x Retina DPR for razor-sharp pressed HD hand & palmar creases!
+    const hdScale = Math.min(Math.max(dpr, 1), 2);
+    const fw = Math.max(2, Math.floor(width * hdScale));
+    const fh = Math.max(2, Math.floor(height * hdScale));
+
+    // Dedicated 0.65x diffusion pyramid so wide frosted blur has ~1.1px gap-free sampling
+    const bw = Math.max(2, Math.floor(width * 0.65));
+    const bh = Math.max(2, Math.floor(height * 0.65));
+
+    if (fw !== this.hdWidth || fh !== this.hdHeight) {
+      this.hdWidth = fw;
+      this.hdHeight = fh;
+      this.renderer.setSize(fw, fh, false);
+      this.rtHandHD.setSize(fw, fh);
+    }
+
+    if (bw !== this.blurWidth || bh !== this.blurHeight) {
+      this.blurWidth = bw;
+      this.blurHeight = bh;
+      this.rtBlurH.setSize(bw, bh);
+      this.rtBlurV.setSize(bw, bh);
     }
 
     this.camera.aspect = width / height;
@@ -531,25 +1096,34 @@ export class Hand3DGlassRenderer {
       vy,
       hoverTarget,
       isLeftDown,
+      isLeftDraggingGlass,
       leftImpactCount,
       isRightActive,
+      inkMode,
     } = input;
 
-    // Trigger brief (~0.30s) outward finger-splay & smooth return-to-origin impulse on left-click landing!
     if (leftImpactCount !== this.lastImpactCount) {
       this.lastImpactCount = leftImpactCount;
       this.impactAge = 0;
       for (let i = 0; i < 5; i++) {
-        // Reset & inject calibrated outward velocity impulse so fingers spread to ~78% splay in ~70ms and return smoothly to 0!
         this.fingerSplayVel[i] = FINGER_CONFIGS[i].impactKick;
       }
     } else if (this.impactAge < 1.0) {
       this.impactAge += dt;
     }
 
-    // 1. Determine 3D Pose & Z-Contact Targets
+    const isFistDownNow = hoverTarget === "danger" && isLeftDown;
+    if (isFistDownNow && !this.wasFistDown) {
+      this.fistPunchVel = 0.24;
+    }
+    this.wasFistDown = isFistDownNow;
+    const punchAccel = -260 * this.fistPunchOffset - 22 * this.fistPunchVel;
+    this.fistPunchVel += punchAccel * dt;
+    this.fistPunchOffset += this.fistPunchVel * dt;
+
     let targetPoint = 0;
     let targetFist = 0;
+    let targetClaw = 0;
     let targetPress = 0;
     let targetSplay = 0;
 
@@ -562,77 +1136,86 @@ export class Hand3DGlassRenderer {
         targetPress = 1;
       } else {
         targetPress = 1;
-        targetSplay = 0.22;
+        targetSplay = 0.34;
       }
     } else if (hoverTarget === "point") {
       targetPoint = 1;
       targetPress = 0;
     } else if (isLeftDown || this.impactAge < 0.32) {
-      // Hand stays pressed on glass while targetSplay = 0 so the impact splay rebounds all the way back to original spacing!
       targetPress = 1;
-      targetSplay = 0;
+      targetSplay = isLeftDraggingGlass && !inkMode ? 0.72 : 0;
+    } else if (inkMode) {
+      targetClaw = 1;
+      targetPress = 0.25;
     }
 
     const poseAlpha = 1 - Math.exp(-dt * 15.0);
     this.wPoint = lerp(this.wPoint, targetPoint, poseAlpha);
     this.wFist = lerp(this.wFist, targetFist, poseAlpha);
+    this.wClaw = lerp(this.wClaw, targetClaw, 1 - Math.exp(-dt * 11.0));
     this.pressDepth = lerp(
       this.pressDepth,
       targetPress,
-      1 - Math.exp(-dt * (targetPress > this.pressDepth ? 22 : 10.5))
+      1 - Math.exp(-dt * (targetPress > this.pressDepth ? 21 : 10.5))
     );
 
-    // 2. Integrate 2nd-order biomechanical 3D springs for 5-finger splay & impact return
     for (let i = 0; i < 5; i++) {
       const cfg = FINGER_CONFIGS[i];
       const disp = this.fingerSplay[i] - targetSplay;
       const accel = -cfg.stiffness * disp - cfg.damping * this.fingerSplayVel[i];
       this.fingerSplayVel[i] += accel * dt;
       this.fingerSplay[i] += this.fingerSplayVel[i] * dt;
-      // Prevent fingers from crossing inward past natural resting posture on rebound
       if (this.fingerSplay[i] < -0.03) {
         this.fingerSplay[i] = -0.03;
         if (this.fingerSplayVel[i] < 0) this.fingerSplayVel[i] *= -0.25;
       }
     }
 
-    // 3. Right-click palm-slide shear
-    const targetShear = isRightActive ? clamp(-vx * 0.005, -0.09, 0.09) : 0;
+    const isSlidingGlass = isRightActive || (isLeftDraggingGlass && !inkMode);
+    const targetShear = isSlidingGlass ? clamp(-vx * 0.005, -0.09, 0.09) : 0;
     this.slideShear = lerp(this.slideShear, targetShear, 1 - Math.exp(-dt * 16));
 
-    // 4. Update all 25 3D Anatomical Hand Joints!
-    const boneLerp = 1 - Math.exp(-dt * 17.5);
-    const wOpenLike = Math.max(0, 1 - this.wPoint - this.wFist);
+    const boneLerp = 1 - Math.exp(-dt * 18.0);
+    const wOpenPure = Math.max(0, 1 - this.wPoint - this.wFist - this.wClaw);
+    const wOpenOrClaw = Math.max(0, 1 - this.wPoint - this.wFist);
 
     // Thumb 3D kinematics
     {
       const cfg = FINGER_CONFIGS[0];
       const sp = this.fingerSplay[0];
-      const idle = 0.018 * Math.sin(elapsed * 1.6 + cfg.phase) * wOpenLike;
+      const idle = 0.018 * Math.sin(elapsed * 1.55 + cfg.phase) * wOpenOrClaw;
 
-      // Open / Splay vs Folded (Pointing) vs Tucked (Fist)
       const metaX =
-        0.04 * wOpenLike +
+        0.04 * wOpenPure +
         0.2 * sp -
-        0.36 * this.wPoint -
-        0.5 * this.wFist;
+        0.1 * this.wClaw -
+        0.32 * this.wPoint -
+        0.48 * this.wFist;
       const metaY =
-        -0.3 * sp +
-        0.46 * this.wPoint +
+        cfg.restAdduct * (1 - clamp(sp, 0, 1)) * wOpenPure +
+        cfg.splayAbduct * 0.85 * sp +
+        cfg.clawAbduct * this.wClaw +
+        0.42 * this.wPoint +
         0.56 * this.wFist +
         idle;
       const metaZ =
-        0.25 * sp - 0.36 * this.wPoint - 0.46 * this.wFist + this.slideShear * 0.5;
+        0.24 * sp +
+        0.08 * this.wClaw -
+        0.3 * this.wPoint -
+        0.45 * this.wFist +
+        this.slideShear * 0.5;
 
       const proxX =
-        -0.06 * wOpenLike +
-        0.09 * sp -
-        0.56 * this.wPoint -
+        -0.05 * wOpenPure +
+        0.08 * sp -
+        0.42 * this.wClaw -
+        0.52 * this.wPoint -
         0.8 * this.wFist;
       const distX =
-        -0.05 * wOpenLike +
-        0.06 * sp -
-        0.56 * this.wPoint -
+        -0.04 * wOpenPure +
+        0.05 * sp -
+        0.48 * this.wClaw -
+        0.55 * this.wPoint -
         0.92 * this.wFist;
 
       this.setBoneTarget("thumb-metacarpal", metaX, metaY, metaZ, boneLerp);
@@ -640,58 +1223,71 @@ export class Hand3DGlassRenderer {
       this.setBoneTarget("thumb-phalanx-distal", distX, 0, 0, boneLerp);
     }
 
-    // Four upper fingers (Index, Middle, Ring, Pinky) 3D kinematics
-    const restCurls = [0.09, 0.12, 0.15, 0.18];
+    // Four upper fingers 3D kinematics
+    const restCurls = [0.05, 0.07, 0.09, 0.11];
     for (let f = 0; f < 4; f++) {
       const cfg = FINGER_CONFIGS[f + 1];
       const sp = this.fingerSplay[f + 1];
       const isIndex = f === 0;
 
-      // Living asynchronous 3D idle finger breathing behind frosted glass
       const breathFlex =
-        0.032 *
-        Math.sin(elapsed * (1.45 + f * 0.28) + cfg.phase) *
-        wOpenLike *
-        (1 - this.pressDepth * 0.85);
+        0.03 *
+        Math.sin(elapsed * (1.4 + f * 0.27) + cfg.phase) *
+        wOpenOrClaw *
+        (1 - this.pressDepth * 0.55);
       const breathAbduct =
-        0.01 * Math.cos(elapsed * (1.15 + f * 0.23) + cfg.phase) * wOpenLike;
+        0.009 * Math.cos(elapsed * (1.1 + f * 0.22) + cfg.phase) * wOpenOrClaw;
 
-      // Base relaxed open curl flattens out as hand presses onto the Z = 0 glass
-      const openCurl = restCurls[f] * (1 - this.pressDepth * 0.88) - 0.04 * sp;
+      // Natural 3D S-curve phalanx arch when pressed: middle joints arch subtly in 3D while distal pads press flat onto Z=0!
+      const openC1 = lerp(restCurls[f], -0.03, this.pressDepth) - 0.03 * sp;
+      const openC2 = lerp(restCurls[f] * 0.8, 0.085, this.pressDepth) - 0.02 * sp;
+      const openC3 = lerp(restCurls[f] * 0.6, -0.065, this.pressDepth) - 0.015 * sp;
 
-      // Pointing curl: Index extends straight toward button; Middle/Ring/Pinky curl into 3D fist!
-      const pointC1 = isIndex ? -0.05 : 1.36 + f * 0.05;
-      const pointC2 = isIndex ? 0.02 : 1.56 + f * 0.02;
-      const pointC3 = isIndex ? 0.01 : 1.16 + f * 0.02;
+      const pointC1 = isIndex ? -0.06 : 1.5 + f * 0.04;
+      const pointC2 = isIndex ? 0.01 : 1.62 + f * 0.015;
+      const pointC3 = isIndex ? 0.01 : 1.23 + f * 0.015;
 
-      // Full clenched fist curl
-      const fistC1 = 1.42 + f * 0.03;
-      const fistC2 = 1.57;
-      const fistC3 = 1.18;
+      const fistC1 = 1.48 + f * 0.025;
+      const fistC2 = 1.6;
+      const fistC3 = 1.22;
+
+      const clawC1 = 0.2 + f * 0.03;
+      const clawC2 = 0.78 + f * 0.04;
+      const clawC3 = 0.68 + f * 0.03;
 
       const c1 =
-        openCurl * wOpenLike +
+        openC1 * wOpenPure +
+        clawC1 * this.wClaw +
         pointC1 * this.wPoint +
         fistC1 * this.wFist +
         breathFlex;
       const c2 =
-        openCurl * 0.82 * wOpenLike +
+        openC2 * wOpenPure +
+        clawC2 * this.wClaw +
         pointC2 * this.wPoint +
         fistC2 * this.wFist +
         breathFlex * 0.8;
       const c3 =
-        openCurl * 0.62 * wOpenLike +
+        openC3 * wOpenPure +
+        clawC3 * this.wClaw +
         pointC3 * this.wPoint +
         fistC3 * this.wFist +
         breathFlex * 0.6;
 
-      // 3D sideways abduction (splay pulse on landing / right-click hold + slide shear)
-      const abduct =
-        (cfg.splayAbduct * sp + this.slideShear + breathAbduct) * wOpenLike +
-        (isIndex ? -0.03 : 0.0) * this.wPoint;
+      const splayMix = clamp(sp, 0, 1.15);
+      const openAbduct =
+        lerp(cfg.restAdduct, cfg.splayAbduct, splayMix) +
+        this.slideShear +
+        breathAbduct;
+      const clawAbduct = cfg.clawAbduct + breathAbduct * 1.4;
 
-      // Subtle metacarpal arch cup when clenching fist, flattening when pressing palm
-      const metaCup = (f - 1.2) * 0.035 * (this.wFist + this.wPoint * 0.6);
+      const abduct =
+        openAbduct * wOpenPure +
+        clawAbduct * this.wClaw +
+        (isIndex ? -0.035 : 0.0) * this.wPoint;
+
+      const metaCup =
+        (f - 1.2) * 0.036 * (this.wFist + this.wPoint * 0.6 + this.wClaw * 0.35);
 
       this.setBoneTarget(
         `${cfg.prefix}-metacarpal`,
@@ -717,44 +1313,60 @@ export class Hand3DGlassRenderer {
       this.setBoneTarget(`${cfg.prefix}-phalanx-distal`, -c3, 0, 0, boneLerp);
     }
 
-    // 5. Compute Consistent Large 3D World Scale & True 3D Orientation (Pitch, Yaw, Roll)
+    // 4. Consistent Large 3D World Scale & Authentic Pitch / Yaw / Roll
     const camZ = this.camera.position.z;
     const visH = 2 * camZ * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const worldPerPx = visH / Math.max(height, 1);
 
-    const targetHandPx = width < 640 ? 295 : width < 1024 ? 355 : 415;
-    // Model height from wrist fade to middle fingertip is ~0.205m
+    const targetHandPx = width < 640 ? 295 : width < 1024 ? 355 : 410;
     const baseWorldScale = (targetHandPx * worldPerPx) / 0.205;
     const presenceBoost = 1 + 0.025 * clamp(this.fingerSplay[2], 0, 1.1);
     const worldScale = baseWorldScale * presenceBoost;
     this.handRoot.scale.setScalar(worldScale);
 
-    // 3D Pitch / Yaw / Roll:
-    // - In Pointing pose, pitch +23° around X so index fingertip touches Z=0 glass while curled fist tilts back into -Z!
-    // - Moving cursor banks the 3D hand naturally in 3D space!
+    // Pitch forward in 3D (+0.26 rad) on press so BOTH palm & fingertip pads physically meet Z=0 glass
+    // while keeping full 3D depth on rounded finger sides, knuckle webs & receding 3D forearm!
+    const openPitch = lerp(-0.1, 0.26, this.pressDepth);
+    const pressBreathPitch =
+      0.015 * Math.sin(elapsed * 1.55) * this.pressDepth * wOpenPure;
     const targetPitch =
-      0.06 * wOpenLike +
-      0.4 * this.wPoint +
-      0.08 * this.wFist -
-      0.05 * this.pressDepth +
-      clamp(-vy * 0.008, -0.18, 0.18);
-    const targetYaw = clamp(vx * 0.014, -0.28, 0.28) * (1 - this.wPoint * 0.55);
-    const baseRoll = this.wPoint > 0.5 ? -0.02 : -0.055;
-    const velRoll = isRightActive ? 0.015 : this.wPoint > 0.5 ? 0.005 : 0.011;
-    const targetRoll = clamp(-vx * velRoll + baseRoll, -0.25, 0.25);
+      (openPitch + pressBreathPitch) * wOpenPure +
+      -0.05 * this.wClaw +
+      0.42 * this.wPoint +
+      0.08 * this.wFist +
+      clamp(-vy * 0.008, -0.16, 0.16) * (1 - this.pressDepth * 0.3);
 
-    const rotAlpha = 1 - Math.exp(-dt * 12);
-    this.pitchX = lerp(this.pitchX, targetPitch, rotAlpha);
+    // Natural 3D anatomical wrist yaw (-0.065 rad on press) + live 3D parallax sway around planted palm anchor
+    const baseOpenYaw =
+      (lerp(-0.015, -0.065, this.pressDepth) +
+        0.024 * Math.sin(elapsed * 1.85) * this.pressDepth) *
+      wOpenPure;
+    const targetYaw =
+      baseOpenYaw +
+      clamp(vx * 0.015, -0.26, 0.26) *
+        (1 - this.wPoint * 0.55) *
+        (1 - this.pressDepth * 0.28);
+
+    const baseRoll =
+      (0.125 + 0.014 * Math.cos(elapsed * 1.45) * this.pressDepth) * wOpenPure +
+      0.08 * this.wClaw +
+      0.11 * this.wPoint +
+      0.05 * this.wFist;
+    const velRoll = isSlidingGlass ? 0.015 : this.wPoint > 0.5 ? 0.005 : 0.011;
+    const targetRoll = clamp(-vx * velRoll + baseRoll, -0.2, 0.34);
+
+    const pitchAlpha = 1 - Math.exp(-dt * (this.pressDepth > 0.5 ? 14.0 : 10.5));
+    const rotAlpha = 1 - Math.exp(-dt * 12.0);
+    this.pitchX = lerp(this.pitchX, targetPitch, pitchAlpha);
     this.yawY = lerp(this.yawY, targetYaw, rotAlpha);
     this.rollZ = lerp(this.rollZ, targetRoll, rotAlpha);
 
     this.handRoot.rotation.set(this.pitchX, this.yawY, this.rollZ, "YXZ");
 
-    // 6. Position 3D Hand in (X, Y, Z) so active 3D Anchor aligns with cursor on Z = 0 Glass!
+    // 5. Align Active 3D Anchor with Spring-Followed Cursor
     const glassX = (pointerX - width * 0.5) * worldPerPx;
     const glassY = (height * 0.5 - pointerY) * worldPerPx;
 
-    // Measure current world offset of palmCenter, fistCenter, and 3D index-finger-tip relative to handRoot
     this.handRoot.position.set(0, 0, 0);
     this.handRoot.updateMatrixWorld(true);
 
@@ -764,37 +1376,36 @@ export class Hand3DGlassRenderer {
     const indexTipBone = this.bones.get("index-finger-tip");
     if (indexTipBone) {
       indexTipBone.getWorldPosition(this.tmpVecC);
-      // Offset slightly (~5px downward onto fingertip pad) so the pad touches the hovered link
       this.tmpVecC.y -= 5 * worldPerPx;
     } else {
       this.tmpVecC.copy(this.tmpVecA);
     }
 
     const anchorOffsetX =
-      this.tmpVecA.x * wOpenLike +
+      this.tmpVecA.x * wOpenOrClaw +
       this.tmpVecB.x * this.wFist +
       this.tmpVecC.x * this.wPoint;
     const anchorOffsetY =
-      this.tmpVecA.y * wOpenLike +
+      this.tmpVecA.y * wOpenOrClaw +
       this.tmpVecB.y * this.wFist +
       this.tmpVecC.y * this.wPoint;
     const anchorOffsetZ =
-      this.tmpVecA.z * wOpenLike +
+      this.tmpVecA.z * wOpenOrClaw +
       this.tmpVecB.z * this.wFist +
       this.tmpVecC.z * this.wPoint;
 
-    // Desired Z distance of the active anchor relative to the Z = 0 frosted glass plane:
-    // - Idle floating: behind glass (-0.044 * worldScale) -> medium-high frosted blur (~12px)
-    // - Pressed / Right-click / Fist: pressed slightly into glass (+0.009 * worldScale) -> sharp #000000 contact
-    // - Pointing: 3D index fingertip touches glass right at Z = 0.002 * worldScale while pitched fist recedes deep into -Z!
+    // Advance +0.0055 * worldScale on press so palmar & fingertip contact pads flatten onto Z=0 glass
+    // while 3D rounded finger sides, knuckle webs, thumb arch & palm volume retain real 3D Z < 0 depth!
     const desiredAnchorZ =
-      lerp(-0.044, 0.01, this.pressDepth) * worldScale * (1 - this.wPoint) +
-      0.003 * worldScale * this.wPoint;
+      (lerp(-0.023, 0.0055, this.pressDepth) * wOpenOrClaw +
+        (0.01 + this.fistPunchOffset) * this.wFist +
+        0.003 * this.wPoint) *
+      worldScale;
 
     this.handZ = lerp(
       this.handZ,
       desiredAnchorZ - anchorOffsetZ,
-      1 - Math.exp(-dt * 15)
+      1 - Math.exp(-dt * 18)
     );
 
     this.handRoot.position.set(
@@ -804,45 +1415,50 @@ export class Hand3DGlassRenderer {
     );
     this.handRoot.updateMatrixWorld(true);
 
-    // 7. Update Frosted-Glass Shader Uniforms & Execute 3-Pass WebGL Pipeline
-    this.handMaterial.uniforms.uMaxGlassDepth.value = 0.095 * worldScale;
-    this.handMaterial.uniforms.uPressContrast.value = this.pressDepth;
+    // 6. Execute 4-Pass Hybrid Retina-MSAA + True 3D Depth-of-Field Frosted Diffusion Pipeline
+    this.handMaterial.uniforms.uMaxGlassDepth.value = 0.072 * worldScale;
 
-    const blurScale = this.rtWidth / Math.max(width, 1);
-    this.blurMaterial.uniforms.uMaxSigmaPx.value =
-      (width < 640 ? 11.5 : 15.0) * blurScale;
+    // Max sigma in 0.65x diffusion pyramid (~12.8px at 0.65x = ~19.7 CSS px = ~39.4 Retina px silky 3D forearm blur!)
+    this.blurMaterial.uniforms.uMaxSigmaPx.value = width < 640 ? 9.8 : 12.8;
 
-    // Pass 1: Render 3D SkinnedMesh depth & density into rtHand
-    this.renderer.setRenderTarget(this.rtHand);
+    // Pass 1: Render 14,100-triangle Curved PN-Subdivided 3D Hand + Palmar Creases into 2x Retina 4x-MSAA rtHandHD
+    this.renderer.setRenderTarget(this.rtHandHD);
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.clear(true, true, false);
     this.renderer.render(this.scene, this.camera);
 
-    // Pass 2: Horizontal Per-Pixel Depth Scatter-PSF Frosted Blur -> rtBlurH
-    this.blurMaterial.uniforms.tInput.value = this.rtHand.texture;
-    this.blurMaterial.uniforms.uTexelStep.value.set(1 / this.rtWidth, 0);
-    this.blurMaterial.uniforms.uIsFinalPass.value = 0.0;
+    // Pass 2: Horizontal Frosted Diffusion -> rtBlurH
+    this.blurMaterial.uniforms.tInput.value = this.rtHandHD.texture;
+    this.blurMaterial.uniforms.uTexelStep.value.set(1 / this.blurWidth, 0);
     this.renderer.setRenderTarget(this.rtBlurH);
     this.renderer.clear(true, false, false);
-    this.renderer.render(this.quadScene, this.quadCam);
+    this.renderer.render(this.quadSceneBlur, this.quadCam);
 
-    // Pass 3: Vertical Per-Pixel Depth Scatter-PSF Frosted Blur -> WebGL Canvas
+    // Pass 3: Vertical Frosted Diffusion -> rtBlurV
     this.blurMaterial.uniforms.tInput.value = this.rtBlurH.texture;
-    this.blurMaterial.uniforms.uTexelStep.value.set(0, 1 / this.rtHeight);
-    this.blurMaterial.uniforms.uIsFinalPass.value = 1.0;
+    this.blurMaterial.uniforms.uTexelStep.value.set(0, 1 / this.blurHeight);
+    this.renderer.setRenderTarget(this.rtBlurV);
+    this.renderer.clear(true, false, false);
+    this.renderer.render(this.quadSceneBlur, this.quadCam);
+
+    // Pass 4: Final Full-Retina HD Composite -> WebGL Canvas
+    this.compositeMaterial.uniforms.tSharpHD.value = this.rtHandHD.texture;
+    this.compositeMaterial.uniforms.tBlurred.value = this.rtBlurV.texture;
     this.renderer.setRenderTarget(null);
     this.renderer.clear(true, false, false);
-    this.renderer.render(this.quadScene, this.quadCam);
+    this.renderer.render(this.quadSceneComposite, this.quadCam);
 
     return true;
   }
 
   public dispose(): void {
     this.disposed = true;
-    this.rtHand.dispose();
+    this.rtHandHD.dispose();
     this.rtBlurH.dispose();
+    this.rtBlurV.dispose();
     this.handMaterial.dispose();
     this.blurMaterial.dispose();
+    this.compositeMaterial.dispose();
     this.renderer.dispose();
   }
 }

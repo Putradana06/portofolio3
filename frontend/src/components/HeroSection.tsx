@@ -93,6 +93,7 @@ export default function HeroSection() {
   const handleClearGlass = () => {
     setClearSignal((prev) => prev + 1);
     setHasInk(false);
+    setInkMode(false);
     // Reset any residual button highlight
     setIsDangerHovered(false);
     setIsDangerPressed(false);
