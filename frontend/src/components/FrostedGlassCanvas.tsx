@@ -418,6 +418,103 @@ export default function FrostedGlassCanvas({
       inkSpriteLoaded = true;
     };
 
+    // Low-latency Web Audio player for left-hold glass contact sound effect
+    let audioDisposed = false;
+    let audioCtx: AudioContext | null = null;
+    let holdAudioBuffer: AudioBuffer | null = null;
+    let activeHoldGain: GainNode | null = null;
+    let activeHoldSource: AudioBufferSourceNode | null = null;
+
+    const fallbackAudio = new Audio("/sounds/glass-hold-left.wav");
+    fallbackAudio.preload = "auto";
+    fallbackAudio.volume = 0.85;
+
+    const AudioCtxClass =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+
+    if (AudioCtxClass) {
+      try {
+        audioCtx = new AudioCtxClass();
+        fetch("/sounds/glass-hold-left.wav")
+          .then((res) => res.arrayBuffer())
+          .then((buf) => {
+            if (audioDisposed || !audioCtx) return null;
+            return audioCtx.decodeAudioData(buf);
+          })
+          .then((decoded) => {
+            if (!audioDisposed && decoded) {
+              holdAudioBuffer = decoded;
+            }
+          })
+          .catch(() => {
+            // Fallback HTMLAudioElement remains ready if Web Audio decode fails
+          });
+      } catch {
+        audioCtx = null;
+      }
+    }
+
+    const stopActiveHoldSound = (fadeSec = 0.085) => {
+      if (audioCtx && activeHoldGain && activeHoldSource) {
+        try {
+          const nowT = audioCtx.currentTime;
+          activeHoldGain.gain.cancelScheduledValues(nowT);
+          activeHoldGain.gain.setValueAtTime(
+            Math.max(0.0001, activeHoldGain.gain.value),
+            nowT
+          );
+          activeHoldGain.gain.exponentialRampToValueAtTime(
+            0.0001,
+            nowT + fadeSec
+          );
+          activeHoldSource.stop(nowT + fadeSec + 0.01);
+        } catch {
+          // Ignore if source already ended naturally
+        }
+      }
+      activeHoldGain = null;
+      activeHoldSource = null;
+    };
+
+    const playHoldLeftSound = () => {
+      if (audioCtx && holdAudioBuffer) {
+        if (audioCtx.state === "suspended") {
+          void audioCtx.resume();
+        }
+        stopActiveHoldSound(0.03);
+
+        const source = audioCtx.createBufferSource();
+        source.buffer = holdAudioBuffer;
+        source.playbackRate.value = 0.985 + Math.random() * 0.03;
+
+        const gainNode = audioCtx.createGain();
+        gainNode.gain.setValueAtTime(1.25, audioCtx.currentTime);
+
+        source.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+        source.onended = () => {
+          if (activeHoldSource === source) {
+            activeHoldSource = null;
+            activeHoldGain = null;
+          }
+        };
+        source.start(0);
+
+        activeHoldSource = source;
+        activeHoldGain = gainNode;
+        return;
+      }
+
+      try {
+        fallbackAudio.currentTime = 0;
+        void fallbackAudio.play();
+      } catch {
+        // Ignore browser autoplay block if any
+      }
+    };
+
     let width = container.clientWidth;
     let height = container.clientHeight;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -493,6 +590,8 @@ export default function FrostedGlassCanvas({
       isRightDown: false,
       rightLastClientY: 0,
       rightSustainTimer: 0,
+      rightImpactCount: 0,
+      lastRightImpactMs: -1000,
       hoverTarget: "none" as "none" | "point" | "danger",
       isSmearing: false,
       smearLastX: 0,
@@ -525,7 +624,12 @@ export default function FrostedGlassCanvas({
         state.hasPointer = true;
         state.rawX = e.clientX - rect.left;
         state.rawY = e.clientY - rect.top;
-        state.rightSustainTimer = Math.max(state.rightSustainTimer, 0.95);
+        state.rightSustainTimer = Math.max(state.rightSustainTimer, 1.15);
+        const nowMs = performance.now();
+        if (nowMs - state.lastRightImpactMs > 140) {
+          state.rightImpactCount += 1;
+          state.lastRightImpactMs = nowMs;
+        }
       }
     };
 
@@ -597,8 +701,10 @@ export default function FrostedGlassCanvas({
 
       if (e.button === 2) {
         state.isRightDown = true;
-        state.rightSustainTimer = 0.95;
+        state.rightSustainTimer = 1.15;
         state.rightLastClientY = e.clientY;
+        state.rightImpactCount += 1;
+        state.lastRightImpactMs = performance.now();
         return;
       }
 
@@ -608,6 +714,10 @@ export default function FrostedGlassCanvas({
       state.leftDownStartY = localY;
       state.leftLastClientY = e.clientY;
       state.isLeftDraggingGlass = false;
+
+      if (state.hoverTarget !== "point") {
+        playHoldLeftSound();
+      }
 
       if (state.hoverTarget === "none") {
         state.leftImpactCount += 1;
@@ -646,11 +756,13 @@ export default function FrostedGlassCanvas({
         state.isLeftDown = false;
         state.isLeftDraggingGlass = false;
         state.isSmearing = false;
+        stopActiveHoldSound(0.09);
       } else {
         state.isLeftDown = false;
         state.isLeftDraggingGlass = false;
         state.isRightDown = false;
         state.isSmearing = false;
+        stopActiveHoldSound(0.09);
       }
     };
 
@@ -659,6 +771,7 @@ export default function FrostedGlassCanvas({
       state.isLeftDraggingGlass = false;
       state.isRightDown = false;
       state.isSmearing = false;
+      stopActiveHoldSound(0.06);
     };
 
     window.addEventListener("contextmenu", handleContextMenu);
@@ -770,7 +883,9 @@ export default function FrostedGlassCanvas({
         isLeftDown: state.isLeftDown,
         isLeftDraggingGlass: state.isLeftDraggingGlass,
         leftImpactCount: state.leftImpactCount,
+        isRightDown: state.isRightDown,
         isRightActive,
+        rightImpactCount: state.rightImpactCount,
         inkMode: inkModeRef.current,
       });
 
@@ -796,6 +911,11 @@ export default function FrostedGlassCanvas({
     rafId = window.requestAnimationFrame(tick);
 
     return () => {
+      audioDisposed = true;
+      stopActiveHoldSound(0.02);
+      if (audioCtx && audioCtx.state !== "closed") {
+        void audioCtx.close();
+      }
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
       hand3D.dispose();

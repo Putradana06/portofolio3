@@ -15,7 +15,9 @@ export interface Hand3DFrameInput {
   isLeftDown: boolean;
   isLeftDraggingGlass: boolean;
   leftImpactCount: number;
+  isRightDown: boolean;
   isRightActive: boolean;
+  rightImpactCount: number;
   inkMode: boolean;
 }
 
@@ -73,6 +75,8 @@ interface FingerDynamicConfig {
   damping: number;
   impactKick: number;
   phase: number;
+  vibeFreqHz: number;
+  vibeRipple: number;
 }
 
 const FINGER_CONFIGS: FingerDynamicConfig[] = [
@@ -80,75 +84,88 @@ const FINGER_CONFIGS: FingerDynamicConfig[] = [
     id: "thumb",
     prefix: "thumb",
     restAdduct: -0.025,
-    splayAbduct: -0.35,
+    splayAbduct: -0.33,
     clawAbduct: -0.15,
     stiffness: 232,
     damping: 26.0,
     impactKick: 26.8,
     phase: 0.4,
+    vibeFreqHz: 6.9,
+    vibeRipple: 0.0,
   },
   {
     id: "index",
     prefix: "index-finger",
     restAdduct: -0.035,
-    splayAbduct: -0.26,
+    splayAbduct: -0.21,
     clawAbduct: -0.16,
     stiffness: 225,
     damping: 25.4,
     impactKick: 25.8,
     phase: 1.9,
+    vibeFreqHz: 7.4,
+    vibeRipple: 0.0,
   },
   {
     id: "middle",
     prefix: "middle-finger",
     restAdduct: -0.006,
-    splayAbduct: -0.03,
+    splayAbduct: -0.02,
     clawAbduct: -0.02,
     stiffness: 218,
     damping: 24.8,
     impactKick: 24.8,
     phase: 3.5,
+    vibeFreqHz: 7.1,
+    vibeRipple: -0.32,
   },
   {
     id: "ring",
     prefix: "ring-finger",
     restAdduct: 0.032,
-    splayAbduct: 0.22,
+    splayAbduct: 0.16,
     clawAbduct: 0.14,
     stiffness: 210,
     damping: 24.2,
     impactKick: 25.8,
     phase: 5.1,
+    vibeFreqHz: 7.6,
+    vibeRipple: -0.64,
   },
   {
     id: "pinky",
     prefix: "pinky-finger",
     restAdduct: 0.065,
-    splayAbduct: 0.4,
+    splayAbduct: 0.29,
     clawAbduct: 0.27,
     stiffness: 202,
     damping: 23.6,
     impactKick: 27.2,
     phase: 2.7,
+    vibeFreqHz: 8.0,
+    vibeRipple: -0.96,
   },
 ];
 
-// Pass 1 (Native 2x Retina + 4x MSAA): Hardware-skinned 3D hand + receding 3D forearm + true 3D normals
+// Pass 1 (Native 2x Retina + 4x MSAA): Hardware-skinned 3D hand + receding 3D forearm + 3D skin coordinates
 const HAND_DEPTH_VERTEX = /* glsl */ `
   #include <common>
   #include <skinning_pars_vertex>
 
   attribute float aWristFade;
   attribute float aArmBlurBoost;
+  attribute vec2 aBindSkin;
 
   varying float vWristFade;
   varying float vArmBlurBoost;
+  varying vec2 vBindSkin;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
 
   void main() {
     vWristFade = aWristFade;
     vArmBlurBoost = aArmBlurBoost;
+    vBindSkin = aBindSkin;
 
     vec3 objectNormal = vec3(normal);
 
@@ -171,17 +188,52 @@ const HAND_DEPTH_VERTEX = /* glsl */ `
   }
 `;
 
-// Pass 1 Fragment: True 3D Z-depth + 3D cylindrical surface curvature (no fake white lines or internal gray patches!)
-// Contact pads remain solid #000000 while rounded 3D finger sides, knuckle webs, thumb arch & forearm recede in 3D depth
+// Pass 1 Fragment: True 3D Z-depth + 3D cylindrical muscle/finger shading + 3D bump-mapped tactile human skin
+// micro-texture (epidermal pores & dermal friction ridges locked to 3D skin coordinates on hold-left!)
 const HAND_DEPTH_FRAGMENT = /* glsl */ `
   precision highp float;
 
   uniform float uMaxGlassDepth;
+  uniform float uPressContrast;
+  uniform vec2 uLightShift;
 
   varying float vWristFade;
   varying float vArmBlurBoost;
+  varying vec2 vBindSkin;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
+
+  float hash21(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  float fineSkinHeight(float ym, float zm) {
+    vec2 p = vec2(ym, zm);
+    float n1 = vnoise(p * 210.0);
+    float n2 = vnoise(p * 560.0 + vec2(n1 * 0.85, -n1 * 0.85));
+    float n3 = vnoise(p * 1250.0);
+
+    // Fine polygonal human epidermal pore micro-mesh
+    float pores1 = 1.0 - abs(2.0 * vnoise(p * 780.0 + vec2(n1 * 1.15, -n1 * 1.15)) - 1.0);
+    float pores2 = 1.0 - abs(2.0 * vnoise(p * 1480.0 + vec2(-n2 * 0.95, n2 * 0.95)) - 1.0);
+
+    // Subtle arched palmar & fingerprint dermal friction ridges
+    float warp = (n1 - 0.5) * 3.4 + (n2 - 0.5) * 1.3;
+    float ridges = 0.5 + 0.5 * sin(ym * 820.0 + sin(zm * 105.0) * 8.5 + warp);
+
+    return 0.34 * pores1 + 0.26 * pores2 + 0.22 * ridges + 0.18 * (0.55 * n2 + 0.45 * n3);
+  }
 
   void main() {
     if (vWristFade <= 0.002) discard;
@@ -189,7 +241,7 @@ const HAND_DEPTH_FRAGMENT = /* glsl */ `
     // Real 3D Z-distance behind the Z = 0 frosted glass pane
     float rawDist = max(0.0, -vWorldPos.z) / max(uMaxGlassDepth, 0.0001);
 
-    // True 3D cylindrical curvature: rounded sides of 3D fingers, thumb saddle & palm thickness curve away in -Z
+    // True 3D surface normal from skinned 14,100-triangle curved 3D mesh
     vec3 n = normalize(vWorldNormal);
     float facingGlass = clamp(dot(n, vec3(0.0, 0.06, 1.0)), 0.0, 1.0);
     float cylDepth = pow(1.0 - facingGlass, 1.75) * 0.25;
@@ -197,8 +249,44 @@ const HAND_DEPTH_FRAGMENT = /* glsl */ `
     float distFromGlass = max(rawDist + cylDepth, vArmBlurBoost);
     float blurNorm = clamp(pow(clamp(distFromGlass, 0.0, 1.35), 0.88), 0.0, 1.0);
 
-    // Uniform solid black density across the 3D hand core (zero internal gray patches or white lines)
-    float density = mix(1.0, 0.88, clamp(rawDist * 0.80, 0.0, 1.0));
+    float ym = vBindSkin.x;
+    float zm = vBindSkin.y;
+    float handZone = (1.0 - smoothstep(0.040, 0.072, ym)) * (1.0 - smoothstep(0.05, 0.35, vArmBlurBoost));
+    float texStrength = smoothstep(0.12, 0.88, uPressContrast) * handZone;
+
+    float baseDensity = mix(1.0, 0.88, clamp(rawDist * 0.80, 0.0, 1.0));
+    float density = baseDensity;
+
+    if (texStrength > 0.005) {
+      float eps = 0.00042;
+      float h0 = fineSkinHeight(ym, zm);
+      float dhDy = (fineSkinHeight(ym + eps, zm) - h0) / eps;
+      float dhDz = (fineSkinHeight(ym, zm + eps) - h0) / eps;
+
+      // Perturb 3D mesh normal in world space with tactile 3D skin micro-bump relief
+      vec3 bn = normalize(vec3(n.x - dhDz * 0.00027, n.y + dhDy * 0.00027, n.z));
+
+      vec3 keyDir = normalize(vec3(-0.62 + uLightShift.x, 0.46 + uLightShift.y, 0.63));
+      vec3 rimDir = normalize(vec3(0.68 - uLightShift.x * 0.6, -0.30, 0.67));
+
+      float ndotlKey = clamp(dot(bn, keyDir), 0.0, 1.0);
+      float baseKey = clamp(dot(n, keyDir), 0.0, 1.0);
+      float ndotlRim = clamp(dot(bn, rimDir), 0.0, 1.0);
+
+      // 1. 3D Cylindrical & Muscle Grazing Form (sculpts rounded 3D fingers, thumb muscle & palm volume)
+      float grazing = pow(1.0 - facingGlass, 1.22);
+      float cyl3DForm = grazing * (0.12 + 0.165 * pow(ndotlKey, 1.35) + 0.065 * pow(ndotlRim, 1.6));
+
+      // 2. Fine 3D Bump-Lit Epidermal Pores & Dermal Friction Ridge Texture
+      float bumpDelta = clamp((ndotlKey - baseKey) * 0.82, -0.055, 0.09);
+      float skinMicro = ((1.0 - h0) * 0.096 + bumpDelta) * (0.52 + 0.48 * smoothstep(0.15, 0.95, facingGlass));
+
+      // Deep pressed pad coupling (#000000 ridges + dark obsidian pores & 3D cylindrical relief)
+      float contactCore = (1.0 - smoothstep(0.0, 0.085, rawDist)) * pow(facingGlass, 1.85);
+      float totalRelief = (cyl3DForm + skinMicro * (1.0 - contactCore * 0.24)) * texStrength;
+
+      density = clamp(baseDensity - totalRelief, 0.72, 1.0);
+    }
 
     float alpha = clamp(vWristFade, 0.0, 1.0);
     gl_FragColor = vec4(density * alpha, blurNorm * alpha, 0.0, alpha);
@@ -301,11 +389,14 @@ const COMPOSITE_HD_FRAGMENT = /* glsl */ `
       ? clamp(sharp.g / sharp.a, 0.0, 1.0)
       : (blurred.a > 0.0005 ? clamp(blurred.g / blurred.a, 0.0, 1.0) : 0.0);
 
-    // Retains subtle frosted-glass optical softness (~14%) even at Z=0 contact so it never looks like a flat 2D sticker,
-    // transitioning smoothly into full 3D depth-of-field diffusion along rounded 3D sides, webs & receding forearm
-    float contactSharpness = (1.0 - smoothstep(0.015, 0.22, localBlur)) * 0.86;
+    // Preserves crisp 2x Retina 3D tactile skin texture inside pressed contact regions while
+    // blending outer silhouette edges & receding 3D cylindrical sides smoothly into frosted diffusion
+    float contactSharpness =
+      (1.0 - smoothstep(0.02, 0.28, localBlur)) *
+      smoothstep(0.15, 0.88, sharp.a) *
+      0.92;
 
-    float richBlurred = clamp(pow(blurred.r, 0.88) * 1.04, 0.0, 1.0);
+    float richBlurred = clamp(pow(blurred.r, 0.90) * 1.03, 0.0, 1.0);
     float finalAlpha = clamp(mix(richBlurred, sharp.r, contactSharpness), 0.0, 1.0);
 
     gl_FragColor = vec4(vec3(0.949, 0.953, 0.957), finalAlpha);
@@ -375,10 +466,15 @@ export class Hand3DGlassRenderer {
   private fingerSplayVel: number[] = [0, 0, 0, 0, 0];
   private lastImpactCount = 0;
   private impactAge = 10;
+  private lastRightImpactCount = 0;
+  private rightVibeAge = 10;
+  private rightVibeClock = 0;
   private fistPunchVel = 0;
   private fistPunchOffset = 0;
   private wasFistDown = false;
   private slideShear = 0;
+  private whipShearMid = 0;
+  private whipShearTip = 0;
 
   private tmpQuat = new THREE.Quaternion();
   private tmpEuler = new THREE.Euler(0, 0, 0, "XYZ");
@@ -429,6 +525,8 @@ export class Hand3DGlassRenderer {
       fragmentShader: HAND_DEPTH_FRAGMENT,
       uniforms: {
         uMaxGlassDepth: { value: 0.05 },
+        uPressContrast: { value: 0.0 },
+        uLightShift: { value: new THREE.Vector2(0, 0) },
       },
       transparent: true,
       depthTest: true,
@@ -547,6 +645,8 @@ export class Hand3DGlassRenderer {
 
     const origVertCount = posAttr.count;
     const positions: number[] = new Array(origVertCount * 3);
+    const bindYArr: number[] = new Array(origVertCount);
+    const bindZArr: number[] = new Array(origVertCount);
     const skinIndices: number[] = new Array(origVertCount * 4);
     const skinWeights: number[] = new Array(origVertCount * 4);
     const fades: number[] = new Array(origVertCount);
@@ -556,6 +656,10 @@ export class Hand3DGlassRenderer {
       let x = posAttr.getX(i);
       let y = posAttr.getY(i);
       let z = posAttr.getZ(i);
+
+      // Lock 3D skin micro-texture coordinates to static bind-pose skin surface so texture moves with 3D fingers!
+      bindYArr[i] = y;
+      bindZArr[i] = z;
 
       const s0 = skinIdxAttr.getX(i);
       const s1 = skinIdxAttr.getY(i);
@@ -746,6 +850,8 @@ export class Hand3DGlassRenderer {
           const pz = cz + (z0 - cz) * swell + dz;
 
           positions.push(px, py, pz);
+          bindYArr.push(py);
+          bindZArr.push(pz);
           skinIndices.push(wristBoneIdx, 0, 0, 0);
           skinWeights.push(1, 0, 0, 0);
           fades.push(fadeVal);
@@ -906,6 +1012,8 @@ export class Hand3DGlassRenderer {
       const newIdx = positions.length / 3;
       positions.push(fx, fy, fz);
       normList.push(fnx, fny, fnz);
+      bindYArr.push(0.5 * (bindYArr[i0] + bindYArr[i1]));
+      bindZArr.push(0.5 * (bindZArr[i0] + bindZArr[i1]));
       skinIndices.push(topIdx[0], topIdx[1], topIdx[2], topIdx[3]);
       skinWeights.push(topWgt[0], topWgt[1], topWgt[2], topWgt[3]);
       fades.push(0.5 * (fades[i0] + fades[i1]));
@@ -943,6 +1051,13 @@ export class Hand3DGlassRenderer {
       subIndices[outPtr++] = ca;
     }
 
+    const finalVertCount = positions.length / 3;
+    const bindSkinArr = new Float32Array(finalVertCount * 2);
+    for (let i = 0; i < finalVertCount; i++) {
+      bindSkinArr[i * 2] = bindYArr[i];
+      bindSkinArr[i * 2 + 1] = bindZArr[i];
+    }
+
     const newGeo = new THREE.BufferGeometry();
     newGeo.setAttribute(
       "position",
@@ -967,6 +1082,10 @@ export class Hand3DGlassRenderer {
     newGeo.setAttribute(
       "aArmBlurBoost",
       new THREE.Float32BufferAttribute(blurBoosts, 1)
+    );
+    newGeo.setAttribute(
+      "aBindSkin",
+      new THREE.BufferAttribute(bindSkinArr, 2)
     );
     newGeo.setIndex(subIndices);
     newGeo.computeVertexNormals();
@@ -1098,7 +1217,9 @@ export class Hand3DGlassRenderer {
       isLeftDown,
       isLeftDraggingGlass,
       leftImpactCount,
+      isRightDown,
       isRightActive,
+      rightImpactCount,
       inkMode,
     } = input;
 
@@ -1111,6 +1232,21 @@ export class Hand3DGlassRenderer {
     } else if (this.impactAge < 1.0) {
       this.impactAge += dt;
     }
+
+    // Trigger supple left-right finger vibration on right-click & start of right-hold
+    if (rightImpactCount !== this.lastRightImpactCount) {
+      this.lastRightImpactCount = rightImpactCount;
+      this.rightVibeAge = 0;
+      for (let i = 0; i < 5; i++) {
+        this.fingerSplayVel[i] = Math.max(
+          this.fingerSplayVel[i],
+          FINGER_CONFIGS[i].impactKick * 0.52
+        );
+      }
+    } else if (this.rightVibeAge < 5.0) {
+      this.rightVibeAge += dt;
+    }
+    this.rightVibeClock += dt;
 
     const isFistDownNow = hoverTarget === "danger" && isLeftDown;
     if (isFistDownNow && !this.wasFistDown) {
@@ -1174,30 +1310,69 @@ export class Hand3DGlassRenderer {
     const isSlidingGlass = isRightActive || (isLeftDraggingGlass && !inkMode);
     const targetShear = isSlidingGlass ? clamp(-vx * 0.005, -0.09, 0.09) : 0;
     this.slideShear = lerp(this.slideShear, targetShear, 1 - Math.exp(-dt * 16));
+    this.whipShearMid = lerp(
+      this.whipShearMid,
+      this.slideShear,
+      1 - Math.exp(-dt * 10.5)
+    );
+    this.whipShearTip = lerp(
+      this.whipShearTip,
+      this.whipShearMid,
+      1 - Math.exp(-dt * 7.5)
+    );
+    const midWhipDelta = (this.slideShear - this.whipShearMid) * 1.15;
+    const tipWhipDelta = (this.whipShearMid - this.whipShearTip) * 1.45;
 
     const boneLerp = 1 - Math.exp(-dt * 18.0);
     const wOpenPure = Math.max(0, 1 - this.wPoint - this.wFist - this.wClaw);
     const wOpenOrClaw = Math.max(0, 1 - this.wPoint - this.wFist);
 
-    // Thumb 3D kinematics
+    // Supple glass-contact lateral vibration envelope (activates right as fingers touch the Z=0 glass)
+    const touchOnset = smoothstep(0.012, 0.052, this.rightVibeAge);
+    const touchDecay = Math.exp(-Math.max(0, this.rightVibeAge - 0.03) * 2.55);
+    const touchdownVibe = this.rightVibeAge < 1.8 ? touchOnset * touchDecay : 0;
+    const slideStickSlip = isRightDown
+      ? clamp(Math.hypot(vx, vy) * 0.024, 0, 0.36) +
+        0.036 * smoothstep(0.45, 0.95, this.rightVibeAge)
+      : 0;
+    const rightVibeEnv =
+      (touchdownVibe + slideStickSlip) *
+      smoothstep(0.16, 0.72, this.pressDepth) *
+      wOpenPure;
+
+    // Fast bone response during right-click vibration so ~7.5 Hz multi-joint C/S-curve wave stays supple & crisp
+    const fingerBoneLerp =
+      rightVibeEnv > 0.004 || isRightActive
+        ? 1 - Math.exp(-dt * 58.0)
+        : boneLerp;
+
+    // Thumb 3D kinematics + in-plane glass supple lateral wave
     {
       const cfg = FINGER_CONFIGS[0];
       const sp = this.fingerSplay[0];
       const idle = 0.018 * Math.sin(elapsed * 1.55 + cfg.phase) * wOpenOrClaw;
+
+      const th0 =
+        Math.PI * 2 * cfg.vibeFreqHz * this.rightVibeClock + cfg.vibeRipple;
+      const wMeta = 0.068 * rightVibeEnv * Math.sin(th0 - 0.15);
+      const wProx = 0.115 * rightVibeEnv * Math.sin(th0 - 0.78);
+      const wDist = 0.155 * rightVibeEnv * Math.sin(th0 - 1.38);
 
       const metaX =
         0.04 * wOpenPure +
         0.2 * sp -
         0.1 * this.wClaw -
         0.32 * this.wPoint -
-        0.48 * this.wFist;
+        0.48 * this.wFist +
+        wMeta;
       const metaY =
         cfg.restAdduct * (1 - clamp(sp, 0, 1)) * wOpenPure +
         cfg.splayAbduct * 0.85 * sp +
         cfg.clawAbduct * this.wClaw +
         0.42 * this.wPoint +
         0.56 * this.wFist +
-        idle;
+        idle -
+        0.5 * wMeta;
       const metaZ =
         0.24 * sp +
         0.08 * this.wClaw -
@@ -1210,20 +1385,40 @@ export class Hand3DGlassRenderer {
         0.08 * sp -
         0.42 * this.wClaw -
         0.52 * this.wPoint -
-        0.8 * this.wFist;
+        0.8 * this.wFist +
+        wProx;
       const distX =
         -0.04 * wOpenPure +
         0.05 * sp -
         0.48 * this.wClaw -
         0.55 * this.wPoint -
-        0.92 * this.wFist;
+        0.92 * this.wFist +
+        wDist;
 
-      this.setBoneTarget("thumb-metacarpal", metaX, metaY, metaZ, boneLerp);
-      this.setBoneTarget("thumb-phalanx-proximal", proxX, 0, 0, boneLerp);
-      this.setBoneTarget("thumb-phalanx-distal", distX, 0, 0, boneLerp);
+      this.setBoneTarget(
+        "thumb-metacarpal",
+        metaX,
+        metaY,
+        metaZ,
+        fingerBoneLerp
+      );
+      this.setBoneTarget(
+        "thumb-phalanx-proximal",
+        proxX,
+        -0.5 * wProx,
+        0,
+        fingerBoneLerp
+      );
+      this.setBoneTarget(
+        "thumb-phalanx-distal",
+        distX,
+        -0.5 * wDist,
+        0,
+        fingerBoneLerp
+      );
     }
 
-    // Four upper fingers 3D kinematics
+    // Four upper fingers 3D kinematics + multi-joint phase-delayed traveling lateral whip wave
     const restCurls = [0.05, 0.07, 0.09, 0.11];
     for (let f = 0; f < 4; f++) {
       const cfg = FINGER_CONFIGS[f + 1];
@@ -1238,10 +1433,28 @@ export class Hand3DGlassRenderer {
       const breathAbduct =
         0.009 * Math.cos(elapsed * (1.1 + f * 0.22) + cfg.phase) * wOpenOrClaw;
 
+      // Traveling phase-delayed lateral wave from base to fingertip -> supple C/S-curve elasticity ("lentur")
+      const th =
+        Math.PI * 2 * cfg.vibeFreqHz * this.rightVibeClock + cfg.vibeRipple;
+      const vMeta = 0.025 * rightVibeEnv * Math.sin(th);
+      const vProx = 0.102 * rightVibeEnv * Math.sin(th - 0.3);
+      const vIntr =
+        0.138 * rightVibeEnv * Math.sin(th - 0.9) + midWhipDelta * wOpenPure;
+      const vDist =
+        0.175 * rightVibeEnv * Math.sin(th - 1.5) + tipWhipDelta * wOpenPure;
+      const vRoll = 0.075 * rightVibeEnv * Math.sin(th - 0.6);
+      const vCushion = 0.03 * rightVibeEnv * Math.cos(th - 0.9);
+
       // Natural 3D S-curve phalanx arch when pressed: middle joints arch subtly in 3D while distal pads press flat onto Z=0!
       const openC1 = lerp(restCurls[f], -0.03, this.pressDepth) - 0.03 * sp;
-      const openC2 = lerp(restCurls[f] * 0.8, 0.085, this.pressDepth) - 0.02 * sp;
-      const openC3 = lerp(restCurls[f] * 0.6, -0.065, this.pressDepth) - 0.015 * sp;
+      const openC2 =
+        lerp(restCurls[f] * 0.8, 0.085, this.pressDepth) -
+        0.02 * sp +
+        vCushion;
+      const openC3 =
+        lerp(restCurls[f] * 0.6, -0.065, this.pressDepth) -
+        0.015 * sp -
+        vCushion * 0.8;
 
       const pointC1 = isIndex ? -0.06 : 1.5 + f * 0.04;
       const pointC2 = isIndex ? 0.01 : 1.62 + f * 0.015;
@@ -1278,7 +1491,8 @@ export class Hand3DGlassRenderer {
       const openAbduct =
         lerp(cfg.restAdduct, cfg.splayAbduct, splayMix) +
         this.slideShear +
-        breathAbduct;
+        breathAbduct +
+        vProx;
       const clawAbduct = cfg.clawAbduct + breathAbduct * 1.4;
 
       const abduct =
@@ -1292,25 +1506,31 @@ export class Hand3DGlassRenderer {
       this.setBoneTarget(
         `${cfg.prefix}-metacarpal`,
         -metaCup * 0.5,
-        abduct * 0.18,
+        abduct * 0.18 + vMeta,
         metaCup,
-        boneLerp
+        fingerBoneLerp
       );
       this.setBoneTarget(
         `${cfg.prefix}-phalanx-proximal`,
         -c1,
         abduct,
-        0,
-        boneLerp
+        vRoll,
+        fingerBoneLerp
       );
       this.setBoneTarget(
         `${cfg.prefix}-phalanx-intermediate`,
         -c2,
-        0,
-        0,
-        boneLerp
+        vIntr,
+        vRoll * 0.6,
+        fingerBoneLerp
       );
-      this.setBoneTarget(`${cfg.prefix}-phalanx-distal`, -c3, 0, 0, boneLerp);
+      this.setBoneTarget(
+        `${cfg.prefix}-phalanx-distal`,
+        -c3,
+        vDist,
+        0,
+        fingerBoneLerp
+      );
     }
 
     // 4. Consistent Large 3D World Scale & Authentic Pitch / Yaw / Roll
@@ -1348,7 +1568,10 @@ export class Hand3DGlassRenderer {
         (1 - this.pressDepth * 0.28);
 
     const baseRoll =
-      (0.125 + 0.014 * Math.cos(elapsed * 1.45) * this.pressDepth) * wOpenPure +
+      (0.125 +
+        0.014 * Math.cos(elapsed * 1.45) * this.pressDepth +
+        0.012 * rightVibeEnv * Math.sin(this.rightVibeClock * 46.0)) *
+        wOpenPure +
       0.08 * this.wClaw +
       0.11 * this.wPoint +
       0.05 * this.wFist;
@@ -1417,6 +1640,11 @@ export class Hand3DGlassRenderer {
 
     // 6. Execute 4-Pass Hybrid Retina-MSAA + True 3D Depth-of-Field Frosted Diffusion Pipeline
     this.handMaterial.uniforms.uMaxGlassDepth.value = 0.072 * worldScale;
+    this.handMaterial.uniforms.uPressContrast.value = this.pressDepth;
+    (this.handMaterial.uniforms.uLightShift.value as THREE.Vector2).set(
+      clamp(vx * 0.015, -0.22, 0.22),
+      clamp(-vy * 0.015, -0.22, 0.22)
+    );
 
     // Max sigma in 0.65x diffusion pyramid (~12.8px at 0.65x = ~19.7 CSS px = ~39.4 Retina px silky 3D forearm blur!)
     this.blurMaterial.uniforms.uMaxSigmaPx.value = width < 640 ? 9.8 : 12.8;
