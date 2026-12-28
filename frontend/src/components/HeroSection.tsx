@@ -9,7 +9,7 @@ const HERO_COPY = {
     eyebrow:
       "JUNIOR FULL-STACK DEVELOPER  ·  MAHASISWA TEKNIK INFORMATIKA — INSTIKI",
     headline: ["Sistem yang aman", "bekerja tenang di", "balik layar."],
-    bio: "Halo, saya Putradaana — mahasiswa Teknik Informatika di INSTIKI yang mendalami cara kerja arsitektur backend serta penguatan keamanan aplikasi web.",
+    bio: "Halo, saya Putradana — mahasiswa Teknik Informatika di INSTIKI yang mendalami cara kerja arsitektur backend serta penguatan keamanan aplikasi web.",
     primaryCta: "DOWNLOAD CV",
     secondaryCta: "LIHAT PROYEK",
     easterEggCta: "JANGAN DITEKAN",
@@ -23,7 +23,7 @@ const HERO_COPY = {
     eyebrow:
       "JUNIOR FULL-STACK DEVELOPER  ·  INFORMATICS ENGINEERING — INSTIKI",
     headline: ["Secure systems", "work quietly on", "the other side."],
-    bio: "Hi, I'm Putradaana — an Informatics Engineering student at INSTIKI dedicated to understanding backend architecture and hardening web security.",
+    bio: "Hi, I'm Putradana — an Informatics Engineering student at INSTIKI dedicated to understanding backend architecture and hardening web security.",
     primaryCta: "DOWNLOAD CV",
     secondaryCta: "LIHAT PROYEK",
     easterEggCta: "JANGAN DITEKAN",
@@ -147,8 +147,8 @@ export default function HeroSection() {
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Primary Solid Black CTA: DOWNLOAD CV */}
             <a
-              href="/cv-putradaana.pdf"
-              download="CV-Putradaana.pdf"
+              href="/cv-putradana.pdf"
+              download="CV-Putradana.pdf"
               data-hand-target="point"
               data-no-stamp="true"
               className="inline-flex h-11 items-center justify-center border border-[#111214] bg-[#111214] px-5 font-mono text-[10px] tracking-[0.22em] text-[#f3f4f5] uppercase transition-colors duration-200 hover:border-[#262930] hover:bg-[#262930]"

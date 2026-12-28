@@ -42,7 +42,7 @@ export default function Navbar({ lang, onToggleLang }: NavbarProps) {
           data-hand-target="point"
           className="font-mono text-[11px] font-medium tracking-[0.36em] text-[#111214] uppercase transition-opacity hover:opacity-70"
         >
-          PUTRADAANA
+          PUTRADANA
         </a>
 
         {/* Center: Minimalist section links */}
@@ -96,8 +96,8 @@ export default function Navbar({ lang, onToggleLang }: NavbarProps) {
           </button>
 
           <a
-            href="/cv-putradaana.pdf"
-            download="CV-Putradaana.pdf"
+            href="/cv-putradana.pdf"
+            download="CV-Putradana.pdf"
             data-hand-target="point"
             data-no-stamp="true"
             className="border border-[#111214]/45 bg-transparent px-3.5 py-2 font-mono text-[10px] tracking-[0.22em] text-[#111214] uppercase transition-colors duration-200 hover:border-[#111214] hover:bg-[#111214] hover:text-[#f3f4f5] sm:px-4"

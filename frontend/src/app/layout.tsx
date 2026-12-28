@@ -13,9 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Putradaana — Junior Full-Stack Developer",
+  title: "Putradana — Junior Full-Stack Developer",
   description:
-    "Portofolio pribadi Putradaana, Mahasiswa Teknik Informatika INSTIKI & Junior Full-Stack Developer dengan fokus arsitektur backend dan keamanan web.",
+    "Portofolio pribadi Putradana, Mahasiswa Teknik Informatika INSTIKI & Junior Full-Stack Developer dengan fokus arsitektur backend dan keamanan web.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
