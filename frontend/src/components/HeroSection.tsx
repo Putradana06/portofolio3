@@ -1,15 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React from "react";
 import Navbar, { type Lang } from "./Navbar";
 
 interface HeroSectionProps {
   lang: Lang;
   onToggleLang: () => void;
-  inkMode: boolean;
-  hasInk: boolean;
-  onActivateInkMode: () => void;
-  onClearGlass: () => void;
 }
 
 const HERO_COPY = {
@@ -20,12 +16,8 @@ const HERO_COPY = {
     bio: "Halo, saya Putradana — mahasiswa Teknik Informatika di INSTIKI yang mendalami cara kerja arsitektur backend serta penguatan keamanan aplikasi web.",
     primaryCta: "DOWNLOAD CV",
     secondaryCta: "LIHAT PROYEK",
-    easterEggCta: "JANGAN DITEKAN",
     instructions:
       "GERAKKAN KURSOR  ·  TEKAN UNTUK MENYENTUH KACA  ·  SCROLL UNTUK MENJELAJAH",
-    inkHint:
-      "KLIK ATAU SERET DI KACA UNTUK MENINGGALKAN JEJAK & CORETAN TINTA",
-    clearGlass: "BERSIHKAN KACA",
   },
   en: {
     eyebrow:
@@ -34,82 +26,13 @@ const HERO_COPY = {
     bio: "Hi, I'm Putradana — an Informatics Engineering student at INSTIKI dedicated to understanding backend architecture and hardening web security.",
     primaryCta: "DOWNLOAD CV",
     secondaryCta: "LIHAT PROYEK",
-    easterEggCta: "JANGAN DITEKAN",
     instructions:
       "MOVE TO MEET THE HAND  ·  PRESS TO TOUCH THE GLASS  ·  SCROLL TO EXPLORE",
-    inkHint: "CLICK OR DRAG ACROSS THE GLASS TO STAMP & SMEAR INK",
-    clearGlass: "BERSIHKAN KACA",
   },
 } as const;
 
-export default function HeroSection({
-  lang,
-  onToggleLang,
-  inkMode,
-  hasInk,
-  onActivateInkMode,
-  onClearGlass,
-}: HeroSectionProps) {
-  // Interactive states for "JANGAN DITEKAN"
-  const [isDangerHovered, setIsDangerHovered] = useState(false);
-  const [isDangerPressed, setIsDangerPressed] = useState(false);
-  const [isRedFlashing, setIsRedFlashing] = useState(false);
-  const [suppressCyanUntilLeave, setSuppressCyanUntilLeave] = useState(false);
-
-  const flashTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (flashTimerRef.current !== null) {
-        window.clearTimeout(flashTimerRef.current);
-      }
-    };
-  }, []);
-
+export default function HeroSection({ lang, onToggleLang }: HeroSectionProps) {
   const copy = HERO_COPY[lang];
-
-  const triggerRedFlash = () => {
-    setIsRedFlashing(true);
-    if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current);
-    }
-    flashTimerRef.current = window.setTimeout(() => {
-      setIsRedFlashing(false);
-      flashTimerRef.current = null;
-    }, 210);
-  };
-
-  const handleDangerPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (e.button !== 0) return;
-    setIsDangerPressed(true);
-    triggerRedFlash();
-  };
-
-  const handleDangerRelease = () => {
-    if (!isDangerPressed) return;
-    setIsDangerPressed(false);
-    // Unlock Ink Mode on release & immediately revert button to default neutral style
-    onActivateInkMode();
-    setSuppressCyanUntilLeave(true);
-  };
-
-  const handleDangerClick = () => {
-    // Keyboard / fallback activation support
-    onActivateInkMode();
-    setIsDangerPressed(false);
-    setSuppressCyanUntilLeave(true);
-  };
-
-  const handleClearGlass = () => {
-    onClearGlass();
-    // Reset any residual button highlight
-    setIsDangerHovered(false);
-    setIsDangerPressed(false);
-    setIsRedFlashing(false);
-    setSuppressCyanUntilLeave(false);
-  };
-
-  const showCyanHighlight = isDangerHovered && !suppressCyanUntilLeave;
 
   return (
     <section
@@ -148,7 +71,6 @@ export default function HeroSection({
               href="/cv-putradana.pdf"
               download="CV-Putradana.pdf"
               data-hand-target="point"
-              data-no-stamp="true"
               className="inline-flex h-11 items-center justify-center border border-[#111214] bg-[#111214] px-5 font-mono text-[10px] tracking-[0.22em] text-[#f3f4f5] uppercase transition-colors duration-200 hover:border-[#262930] hover:bg-[#262930]"
             >
               {copy.primaryCta}
@@ -158,50 +80,10 @@ export default function HeroSection({
             <a
               href="#projects"
               data-hand-target="point"
-              data-no-stamp="true"
               className="inline-flex h-11 items-center justify-center border border-[#111214]/45 bg-transparent px-5 font-mono text-[10px] tracking-[0.22em] text-[#111214] uppercase transition-colors duration-200 hover:border-[#111214] hover:bg-[#111214] hover:text-[#f3f4f5]"
             >
               {copy.secondaryCta}
             </a>
-
-            {/* Isolated High-Contrast Button: JANGAN DITEKAN */}
-            <button
-              type="button"
-              data-hand-target="danger"
-              data-no-stamp="true"
-              onPointerEnter={() => {
-                setIsDangerHovered(true);
-                setSuppressCyanUntilLeave(false);
-              }}
-              onPointerLeave={() => {
-                setIsDangerHovered(false);
-                setIsDangerPressed(false);
-                setSuppressCyanUntilLeave(false);
-              }}
-              onPointerDown={handleDangerPointerDown}
-              onPointerUp={handleDangerRelease}
-              onClick={handleDangerClick}
-              className={`relative z-30 isolate inline-flex h-11 cursor-pointer items-center justify-center overflow-hidden border px-5 font-mono text-[10px] tracking-[0.22em] uppercase transition-all duration-150 ${
-                isDangerPressed ? "scale-[0.96]" : "scale-100"
-              } ${
-                showCyanHighlight
-                  ? "border-[#18e2c0] bg-[#18e2c0] font-medium text-[#061c18] shadow-[0_0_20px_rgba(24,226,192,0.28)]"
-                  : "border-[#b86b6b]/55 bg-[#eceeef]/85 text-[#964343] backdrop-blur-[2px]"
-              } ${
-                isRedFlashing
-                  ? "ring-1 ring-[#e11d48]/70"
-                  : ""
-              }`}
-            >
-              {/* Brief ~200ms crimson-red left-edge flash on mousedown */}
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute inset-y-0 left-0 w-3 bg-gradient-to-r from-[#e11d48] via-[#e11d48]/45 to-transparent transition-opacity duration-150 ${
-                  isRedFlashing ? "opacity-100" : "opacity-0"
-                }`}
-              />
-              <span className="relative z-10">{copy.easterEggCta}</span>
-            </button>
           </div>
         </div>
       </div>
@@ -210,28 +92,15 @@ export default function HeroSection({
       <div className="relative w-full border-t border-b border-[#111214]/[0.13]">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-6 py-3 sm:px-10 lg:px-14">
           <p className="font-mono text-[9.5px] tracking-[0.22em] text-[#25282c] uppercase sm:text-[10px]">
-            {inkMode ? copy.inkHint : copy.instructions}
+            {copy.instructions}
           </p>
 
           <div className="flex items-center gap-5">
-            {hasInk && (
-              <button
-                type="button"
-                data-hand-target="point"
-                data-no-stamp="true"
-                onClick={handleClearGlass}
-                className="relative z-30 cursor-pointer font-mono text-[9.5px] font-medium tracking-[0.22em] text-[#111214] uppercase underline underline-offset-4 transition-opacity hover:opacity-65 sm:text-[10px]"
-              >
-                {copy.clearGlass}
-              </button>
-            )}
-
             <a
               href="https://github.com/Putradana06"
               target="_blank"
               rel="noopener noreferrer"
               data-hand-target="point"
-              data-no-stamp="true"
               className="font-mono text-[9.5px] tracking-[0.22em] text-[#25282c] uppercase transition-opacity hover:opacity-65 sm:text-[10px]"
             >
               GITHUB / PUTRADANA06 ↗
