@@ -39,7 +39,7 @@ const ABOUT_COPY = {
         value: "Mahasiswa Aktif · Terbuka untuk Magang & Kolaborasi",
       },
     ],
-    nextLinkLabel: "JELAJAHI KEAHLIAN TEKNIS ↓",
+    nextLinkLabel: "LIHAT PROYEK KOLABORASI ↓",
     pillarsHeader: "TIGA PILAR PENDEKATAN",
     pillars: [
       {
@@ -91,7 +91,7 @@ const ABOUT_COPY = {
         value: "Active Student · Open to Internships & Collaboration",
       },
     ],
-    nextLinkLabel: "EXPLORE TECHNICAL SKILLS ↓",
+    nextLinkLabel: "EXPLORE COLLABORATION PROJECTS ↓",
     pillarsHeader: "THREE CORE PILLARS",
     pillars: [
       {
@@ -319,7 +319,7 @@ export default function AboutSection({ lang }: AboutSectionProps) {
                   className="reveal-glass mt-6"
                 >
                   <a
-                    href="#skills"
+                    href="#projects"
                     data-hand-target="point"
                     data-no-stamp="true"
                     className="inline-flex items-center font-mono text-[10px] tracking-[0.22em] text-[#111214] uppercase underline underline-offset-4 transition-opacity hover:opacity-65"
