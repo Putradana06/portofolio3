@@ -5,6 +5,7 @@ import AboutSection from "./AboutSection";
 import FrostedGlassCanvas from "./FrostedGlassCanvas";
 import HeroSection from "./HeroSection";
 import type { Lang } from "./Navbar";
+import SkillsSection from "./SkillsSection";
 
 export default function PortfolioClient() {
   const [lang, setLang] = useState<Lang>("id");
@@ -46,6 +47,9 @@ export default function PortfolioClient() {
 
       {/* Section 2: About Me, Lakeside Portrait & 3 Engineering Pillars */}
       <AboutSection lang={lang} />
+
+      {/* Section 3: Skills, 10-Technology Matrix & 4-Stage Security Workflow */}
+      <SkillsSection lang={lang} />
     </main>
   );
 }
