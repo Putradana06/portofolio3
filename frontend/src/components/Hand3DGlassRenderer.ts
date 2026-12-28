@@ -633,20 +633,12 @@ export class Hand3DGlassRenderer {
     this.quadSceneComposite = new THREE.Scene();
     this.quadSceneComposite.add(new THREE.Mesh(quadGeo, this.compositeMaterial));
 
-    const supportsHalfFloat =
-      this.renderer.capabilities.isWebGL2 &&
-      (this.renderer.extensions.has("EXT_color_buffer_half_float") ||
-        this.renderer.extensions.has("EXT_color_buffer_float"));
-    const rtType = supportsHalfFloat
-      ? THREE.HalfFloatType
-      : THREE.UnsignedByteType;
-
-    // Native Retina RenderTarget with 4x WebGL2 Hardware MSAA for razor-sharp HD silhouettes!
+    // Core WebGL2 RGBA8 FBOs guarantee 100% multisampled FBO completeness across all GPUs/ANGLE drivers
     this.rtHandHD = new THREE.WebGLRenderTarget(512, 512, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
-      type: rtType,
+      type: THREE.UnsignedByteType,
       depthBuffer: true,
       stencilBuffer: false,
       samples: 4,
@@ -656,7 +648,7 @@ export class Hand3DGlassRenderer {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
-      type: rtType,
+      type: THREE.UnsignedByteType,
       depthBuffer: false,
       stencilBuffer: false,
     };

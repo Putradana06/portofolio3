@@ -36,3 +36,118 @@ body {
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
   background-size: 180px 180px;
 }
+
+/* ==========================================================================
+   Satin-Glass Editorial Section Scroll-Entrance Choreography
+   ========================================================================== */
+
+.reveal-glass[data-visible="false"] {
+  opacity: 0;
+  transform: translate3d(0, 28px, 0);
+  filter: blur(7px);
+  transition: none;
+}
+
+.reveal-glass[data-visible="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  filter: blur(0px);
+  transition:
+    opacity 0.85s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+    transform 0.95s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+    filter 0.85s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms);
+}
+
+.reveal-line-inner[data-visible="false"] {
+  opacity: 0;
+  transform: translate3d(0, 108%, 0);
+  filter: blur(6px);
+  transition: none;
+}
+
+.reveal-line-inner[data-visible="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  filter: blur(0px);
+  transition:
+    transform 1s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+    opacity 0.8s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+    filter 0.85s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms);
+}
+
+.reveal-curtain[data-visible="false"] {
+  opacity: 0;
+  clip-path: inset(14% 5% 14% 5%);
+  transform: translate3d(0, 32px, 0);
+  transition: none;
+}
+
+.reveal-curtain[data-visible="true"] {
+  opacity: 1;
+  clip-path: inset(0% 0% 0% 0%);
+  transform: translate3d(0, 0, 0);
+  transition:
+    clip-path 1.15s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+    transform 1.15s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms),
+    opacity 0.65s ease-out var(--reveal-delay, 0ms);
+}
+
+.reveal-photo-lens[data-visible="false"] {
+  transform: scale(1.08);
+  transition: none;
+}
+
+.reveal-photo-lens[data-visible="true"] {
+  transform: none;
+  transition: transform 1.25s cubic-bezier(0.16, 1, 0.3, 1) var(--reveal-delay, 0ms);
+}
+
+.reveal-rule-x {
+  transform-origin: left center;
+}
+
+.reveal-rule-x[data-visible="false"] {
+  opacity: 0;
+  transform: scaleX(0);
+  transition: none;
+}
+
+.reveal-rule-x[data-visible="true"] {
+  opacity: 1;
+  transform: scaleX(1);
+  transition:
+    transform 1.05s cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms),
+    opacity 0.45s ease-out var(--reveal-delay, 0ms);
+}
+
+.reveal-rule-y {
+  transform-origin: center top;
+}
+
+.reveal-rule-y[data-visible="false"] {
+  opacity: 0;
+  transform: scaleY(0);
+  transition: none;
+}
+
+.reveal-rule-y[data-visible="true"] {
+  opacity: 1;
+  transform: scaleY(1);
+  transition:
+    transform 1.05s cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms),
+    opacity 0.45s ease-out var(--reveal-delay, 0ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-glass[data-visible="false"],
+  .reveal-line-inner[data-visible="false"],
+  .reveal-curtain[data-visible="false"],
+  .reveal-photo-lens[data-visible="false"],
+  .reveal-rule-x[data-visible="false"],
+  .reveal-rule-y[data-visible="false"] {
+    opacity: 1;
+    transform: none;
+    filter: none;
+    clip-path: none;
+  }
+}

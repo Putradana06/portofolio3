@@ -366,7 +366,6 @@ export default function FrostedGlassCanvas({
   clearSignal,
   onInkStamped,
 }: FrostedGlassCanvasProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cursorDotRef = useRef<HTMLDivElement | null>(null);
 
@@ -388,9 +387,8 @@ export default function FrostedGlassCanvas({
   }, [clearSignal]);
 
   useEffect(() => {
-    const container = containerRef.current;
     const displayCanvas = displayCanvasRef.current;
-    if (!container || !displayCanvas) return;
+    if (!displayCanvas) return;
 
     const displayCtx = displayCanvas.getContext("2d");
     if (!displayCtx) return;
@@ -515,53 +513,82 @@ export default function FrostedGlassCanvas({
       }
     };
 
-    let width = container.clientWidth;
-    let height = container.clientHeight;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Initialize to 0 so the first resizeCanvases() call ALWAYS configures displayCanvas & hand3D.resize()!
+    let width = 0;
+    let height = 0;
+    let inkDocHeight = 0;
+    let dpr = 0;
+    let inkDpr = 0;
 
     const resizeCanvases = () => {
-      const nextW = container.clientWidth;
-      const nextH = container.clientHeight;
+      const nextW = displayCanvas.clientWidth || window.innerWidth;
+      const nextH = displayCanvas.clientHeight || window.innerHeight;
+      if (nextW <= 0 || nextH <= 0) return;
+
+      const rawDocH = Math.max(
+        nextH,
+        document.documentElement.scrollHeight || nextH,
+        document.body?.scrollHeight || nextH
+      );
+      const nextDocH = Math.min(rawDocH, 8192);
       const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const nextInkDpr = Math.min(nextDpr, 8192 / Math.max(nextDocH, 1));
 
-      let snapshot: HTMLCanvasElement | null = null;
-      if (inkBuffer.width > 0 && inkBuffer.height > 0) {
-        snapshot = document.createElement("canvas");
-        snapshot.width = inkBuffer.width;
-        snapshot.height = inkBuffer.height;
-        snapshot.getContext("2d")?.drawImage(inkBuffer, 0, 0);
+      const targetInkW = Math.max(2, Math.floor(nextW * nextInkDpr));
+      const targetInkH = Math.max(2, Math.floor(nextDocH * nextInkDpr));
+
+      if (
+        inkBuffer.width !== targetInkW ||
+        inkBuffer.height !== targetInkH ||
+        inkDpr !== nextInkDpr
+      ) {
+        let snapshot: HTMLCanvasElement | null = null;
+        const prevInkDpr = inkDpr || nextInkDpr;
+        if (inkBuffer.width > 0 && inkBuffer.height > 0) {
+          snapshot = document.createElement("canvas");
+          snapshot.width = inkBuffer.width;
+          snapshot.height = inkBuffer.height;
+          snapshot.getContext("2d")?.drawImage(inkBuffer, 0, 0);
+        }
+
+        inkDocHeight = nextDocH;
+        inkDpr = nextInkDpr;
+        inkBuffer.width = targetInkW;
+        inkBuffer.height = targetInkH;
+        inkCtx.setTransform(inkDpr, 0, 0, inkDpr, 0, 0);
+        if (snapshot) {
+          inkCtx.drawImage(
+            snapshot,
+            0,
+            0,
+            snapshot.width / prevInkDpr,
+            snapshot.height / prevInkDpr
+          );
+        }
       }
 
-      const prevDpr = dpr;
-      width = nextW;
-      height = nextH;
-      dpr = nextDpr;
+      if (width !== nextW || height !== nextH || dpr !== nextDpr) {
+        width = nextW;
+        height = nextH;
+        dpr = nextDpr;
 
-      inkBuffer.width = Math.floor(width * dpr);
-      inkBuffer.height = Math.floor(height * dpr);
-      inkCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (snapshot) {
-        inkCtx.drawImage(
-          snapshot,
-          0,
-          0,
-          snapshot.width / prevDpr,
-          snapshot.height / prevDpr
-        );
+        displayCanvas.width = Math.floor(width * dpr);
+        displayCanvas.height = Math.floor(height * dpr);
+        displayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        displayCtx.imageSmoothingEnabled = true;
+        displayCtx.imageSmoothingQuality = "high";
+
+        hand3D.resize(width, height, dpr);
       }
-
-      displayCanvas.width = Math.floor(width * dpr);
-      displayCanvas.height = Math.floor(height * dpr);
-      displayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      displayCtx.imageSmoothingEnabled = true;
-      displayCtx.imageSmoothingQuality = "high";
-
-      hand3D.resize(width, height, dpr);
     };
 
     resizeCanvases();
     const ro = new ResizeObserver(resizeCanvases);
-    ro.observe(container);
+    ro.observe(displayCanvas);
+    if (document.body) {
+      ro.observe(document.body);
+    }
+    window.addEventListener("resize", resizeCanvases);
 
     const getInkScale = () => {
       if (width < 640) return 0.86;
@@ -582,6 +609,7 @@ export default function FrostedGlassCanvas({
       vx: 0,
       vy: 0,
       isLeftDown: false,
+      heldOnCleanGlass: false,
       leftDownStartX: 0,
       leftDownStartY: 0,
       leftLastClientY: 0,
@@ -592,6 +620,8 @@ export default function FrostedGlassCanvas({
       rightSustainTimer: 0,
       rightImpactCount: 0,
       lastRightImpactMs: -1000,
+      pendingWheelX: 0,
+      pendingWheelY: 0,
       hoverTarget: "none" as "none" | "point" | "danger",
       isSmearing: false,
       smearLastX: 0,
@@ -607,23 +637,21 @@ export default function FrostedGlassCanvas({
       return "none";
     };
 
-    const isInsideContainer = (clientX: number, clientY: number) => {
-      const rect = container.getBoundingClientRect();
+    const isInsideViewport = (clientX: number, clientY: number) => {
       return (
-        clientX >= rect.left &&
-        clientX <= rect.right &&
-        clientY >= rect.top &&
-        clientY <= rect.bottom
+        clientX >= 0 &&
+        clientX <= width &&
+        clientY >= 0 &&
+        clientY <= height
       );
     };
 
     const handleContextMenu = (e: MouseEvent) => {
-      if (isInsideContainer(e.clientX, e.clientY)) {
+      if (isInsideViewport(e.clientX, e.clientY)) {
         e.preventDefault();
-        const rect = container.getBoundingClientRect();
         state.hasPointer = true;
-        state.rawX = e.clientX - rect.left;
-        state.rawY = e.clientY - rect.top;
+        state.rawX = e.clientX;
+        state.rawY = e.clientY;
         state.rightSustainTimer = Math.max(state.rightSustainTimer, 1.15);
         const nowMs = performance.now();
         if (nowMs - state.lastRightImpactMs > 140) {
@@ -634,15 +662,15 @@ export default function FrostedGlassCanvas({
     };
 
     const handlePointerMove = (e: PointerEvent) => {
-      const rect = container.getBoundingClientRect();
-      const localX = e.clientX - rect.left;
-      const localY = e.clientY - rect.top;
+      const localX = e.clientX;
+      const localY = e.clientY;
 
       if (state.isRightDown && (e.buttons & 2) === 0) {
         state.isRightDown = false;
       }
       if (state.isLeftDown && (e.buttons & 1) === 0) {
         state.isLeftDown = false;
+        state.heldOnCleanGlass = false;
         state.isLeftDraggingGlass = false;
         state.isSmearing = false;
       }
@@ -652,12 +680,12 @@ export default function FrostedGlassCanvas({
         const deltaClientY = e.clientY - state.rightLastClientY;
         state.rightLastClientY = e.clientY;
         if (Math.abs(deltaClientY) > 0.5) {
-          window.scrollBy({ top: -deltaClientY * 0.9, behavior: "auto" });
+          window.scrollBy({ top: -deltaClientY * 0.9, behavior: "instant" });
         }
       }
 
       // Left-click "DRAG TO SCROLL" on clean glass (matches reference F038..F074!)
-      if (state.isLeftDown && !inkModeRef.current && state.hoverTarget === "none") {
+      if (state.isLeftDown && !inkModeRef.current && state.heldOnCleanGlass) {
         const dragDist = Math.hypot(
           localX - state.leftDownStartX,
           localY - state.leftDownStartY
@@ -668,29 +696,32 @@ export default function FrostedGlassCanvas({
         const deltaClientY = e.clientY - state.leftLastClientY;
         state.leftLastClientY = e.clientY;
         if (state.isLeftDraggingGlass && Math.abs(deltaClientY) > 0.5) {
-          window.scrollBy({ top: -deltaClientY * 0.9, behavior: "auto" });
+          window.scrollBy({ top: -deltaClientY * 0.9, behavior: "instant" });
         }
       }
 
       state.hasPointer = true;
       state.rawX = localX;
       state.rawY = localY;
-      state.hoverTarget = classifyTarget(e.target);
+      // Keep open palm firmly pressed onto glass during an active left-hold even when scrolling past links
+      state.hoverTarget =
+        state.isLeftDown && state.heldOnCleanGlass
+          ? "none"
+          : classifyTarget(e.target);
 
       // Zero-latency white dot cursor leading the spring-lagged 3D hand (matches F015!)
       if (cursorDotRef.current) {
         const inside =
-          localX >= 0 && localX <= rect.width && localY >= 0 && localY <= rect.height;
+          localX >= 0 && localX <= width && localY >= 0 && localY <= height;
         cursorDotRef.current.style.opacity = inside ? "1" : "0";
         cursorDotRef.current.style.transform = `translate3d(${localX}px, ${localY}px, 0)`;
       }
     };
 
     const handlePointerDown = (e: PointerEvent) => {
-      const rect = container.getBoundingClientRect();
-      const localX = e.clientX - rect.left;
-      const localY = e.clientY - rect.top;
-      if (localX < 0 || localX > rect.width || localY < 0 || localY > rect.height) {
+      const localX = e.clientX;
+      const localY = e.clientY;
+      if (localX < 0 || localX > width || localY < 0 || localY > height) {
         return;
       }
 
@@ -710,6 +741,7 @@ export default function FrostedGlassCanvas({
 
       if (e.button !== 0) return;
       state.isLeftDown = true;
+      state.heldOnCleanGlass = state.hoverTarget === "none";
       state.leftDownStartX = localX;
       state.leftDownStartY = localY;
       state.leftLastClientY = e.clientY;
@@ -727,6 +759,7 @@ export default function FrostedGlassCanvas({
       const skipStamp = Boolean(el?.closest("[data-no-stamp='true']"));
 
       if (inkModeRef.current && !skipStamp && inkSpriteLoaded) {
+        const docY = localY + (window.scrollY || 0);
         clearFadeRef.current = 0;
         stampVariedErodedHandprint(
           inkCtx,
@@ -735,12 +768,12 @@ export default function FrostedGlassCanvas({
           inkSprite,
           activeDrips,
           localX,
-          localY,
+          docY,
           getInkScale()
         );
         state.isSmearing = true;
         state.smearLastX = localX;
-        state.smearLastY = localY;
+        state.smearLastY = docY;
         state.smearDistAcc = 0;
         state.bristles = createBristleProfile();
         onInkStampedRef.current?.();
@@ -754,11 +787,16 @@ export default function FrostedGlassCanvas({
         state.isRightDown = false;
       } else if (e.button === 0) {
         state.isLeftDown = false;
+        state.heldOnCleanGlass = false;
         state.isLeftDraggingGlass = false;
         state.isSmearing = false;
+        state.hoverTarget = classifyTarget(
+          document.elementFromPoint(state.rawX, state.rawY)
+        );
         stopActiveHoldSound(0.09);
       } else {
         state.isLeftDown = false;
+        state.heldOnCleanGlass = false;
         state.isLeftDraggingGlass = false;
         state.isRightDown = false;
         state.isSmearing = false;
@@ -768,10 +806,38 @@ export default function FrostedGlassCanvas({
 
     const handleWindowBlur = () => {
       state.isLeftDown = false;
+      state.heldOnCleanGlass = false;
       state.isLeftDraggingGlass = false;
       state.isRightDown = false;
       state.isSmearing = false;
+      state.pendingWheelX = 0;
+      state.pendingWheelY = 0;
       stopActiveHoldSound(0.06);
+    };
+
+    // Enable smooth wheel / touchpad scrolling while holding left-click (or right-click)!
+    // Browsers like Chrome/Edge on Windows block native compositor wheel-scrolling whenever mouse button 0 is held down.
+    const handleWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+
+      const holdingButton =
+        state.isLeftDown ||
+        state.isRightDown ||
+        (e.buttons & 1) !== 0 ||
+        (e.buttons & 2) !== 0;
+      if (!holdingButton) return;
+
+      e.preventDefault();
+
+      const modeScale =
+        e.deltaMode === 1
+          ? 40
+          : e.deltaMode === 2
+            ? (height || window.innerHeight) * 0.85
+            : 1;
+
+      state.pendingWheelX += e.deltaX * modeScale;
+      state.pendingWheelY += e.deltaY * modeScale;
     };
 
     window.addEventListener("contextmenu", handleContextMenu);
@@ -780,6 +846,7 @@ export default function FrostedGlassCanvas({
     window.addEventListener("pointerup", handlePointerUp);
     window.addEventListener("pointercancel", handleWindowBlur);
     window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("wheel", handleWheel, { passive: false });
 
     let rafId = 0;
     const startTime = performance.now();
@@ -795,11 +862,39 @@ export default function FrostedGlassCanvas({
         state.rawY = height * 0.44 + Math.cos(elapsed * 0.42) * 16;
       }
 
-      // 1. Continuous dry-brush drag smear
+      // 0. Smoothly drain wheel / touchpad scroll delta accumulated while holding left/right mouse button
+      let wheelScrollStepY = 0;
+      if (
+        Math.abs(state.pendingWheelY) > 0.05 ||
+        Math.abs(state.pendingWheelX) > 0.05
+      ) {
+        const drainAlpha = 1 - Math.exp(-dt * 24);
+        const stepX =
+          Math.abs(state.pendingWheelX) < 0.4
+            ? state.pendingWheelX
+            : state.pendingWheelX * drainAlpha;
+        const stepY =
+          Math.abs(state.pendingWheelY) < 0.4
+            ? state.pendingWheelY
+            : state.pendingWheelY * drainAlpha;
+
+        state.pendingWheelX -= stepX;
+        state.pendingWheelY -= stepY;
+        wheelScrollStepY = stepY;
+
+        window.scrollBy({
+          left: stepX,
+          top: stepY,
+          behavior: "instant",
+        });
+      }
+
+      // 1. Continuous dry-brush drag smear (page-locked in document coordinates)
       if (state.isLeftDown && state.isSmearing && inkModeRef.current) {
+        const docRawY = state.rawY + (window.scrollY || 0);
         const moved = Math.hypot(
           state.rawX - state.smearLastX,
-          state.rawY - state.smearLastY
+          docRawY - state.smearLastY
         );
         if (moved >= 2.5) {
           state.smearDistAcc = paintDryBrushSmearSegment(
@@ -809,12 +904,12 @@ export default function FrostedGlassCanvas({
             state.smearLastX,
             state.smearLastY,
             state.rawX,
-            state.rawY,
+            docRawY,
             getInkScale(),
             state.smearDistAcc
           );
           state.smearLastX = state.rawX;
-          state.smearLastY = state.rawY;
+          state.smearLastY = docRawY;
           onInkStampedRef.current?.();
         }
       }
@@ -830,12 +925,12 @@ export default function FrostedGlassCanvas({
         inkCtx.save();
         inkCtx.globalCompositeOperation = "destination-out";
         inkCtx.fillStyle = "rgba(0, 0, 0, 0.24)";
-        inkCtx.fillRect(0, 0, width, height);
+        inkCtx.fillRect(0, 0, width, inkDocHeight);
         inkCtx.restore();
         clearFadeRef.current -= dt * 4.2;
         if (clearFadeRef.current <= 0) {
           clearFadeRef.current = 0;
-          inkCtx.clearRect(0, 0, width, height);
+          inkCtx.clearRect(0, 0, width, inkDocHeight);
         }
       }
 
@@ -866,7 +961,11 @@ export default function FrostedGlassCanvas({
       state.y += state.springVy * dt;
 
       state.vx = lerp(state.vx, state.x - prevX, 0.25);
-      state.vy = lerp(state.vy, state.y - prevY, 0.25);
+      state.vy = lerp(
+        state.vy,
+        state.y - prevY - wheelScrollStepY * 0.16,
+        0.25
+      );
 
       // 4. Render 3D Hand Mesh + WebGL Frosted-Glass Per-Pixel Z-Depth Blur
       const rendered3D = hand3D.renderFrame({
@@ -889,11 +988,15 @@ export default function FrostedGlassCanvas({
         inkMode: inkModeRef.current,
       });
 
-      // 5. Composite persistent Ink Marks + Live 3D Frosted Hand onto unified mix-blend-difference canvas
+      // 5. Composite page-locked Ink Marks + Live Viewport 3D Frosted Hand onto unified mix-blend-difference canvas
+      const scrollY = window.scrollY || 0;
       displayCtx.clearRect(0, 0, width, height);
+      displayCtx.save();
+      displayCtx.translate(0, -scrollY);
       displayCtx.globalCompositeOperation = "source-over";
       displayCtx.globalAlpha = 1;
-      displayCtx.drawImage(inkBuffer, 0, 0, width, height);
+      displayCtx.drawImage(inkBuffer, 0, 0, width, inkDocHeight);
+      displayCtx.restore();
 
       if (rendered3D) {
         displayCtx.globalCompositeOperation = "destination-out";
@@ -918,6 +1021,7 @@ export default function FrostedGlassCanvas({
       }
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      window.removeEventListener("resize", resizeCanvases);
       hand3D.dispose();
       window.removeEventListener("contextmenu", handleContextMenu);
       window.removeEventListener("pointermove", handlePointerMove);
@@ -925,29 +1029,29 @@ export default function FrostedGlassCanvas({
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handleWindowBlur);
       window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("wheel", handleWheel);
     };
   }, []);
 
+  // CRITICAL: No wrapper div with fixed/z-index so mix-blend-difference blends directly with the page backdrop!
   return (
-    <div
-      ref={containerRef}
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0"
-    >
-      {/* Unified Ink + Live 3D WebGL Frosted-Glass Hand Canvas applying mix-blend-mode: difference */}
+    <>
       <canvas
         ref={displayCanvasRef}
-        className="pointer-events-none absolute inset-0 z-20 h-full w-full mix-blend-difference"
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-20 h-full w-full mix-blend-difference"
       />
 
-      {/* Subtle etched satin glass grain */}
-      <div className="satin-grain pointer-events-none absolute inset-0 z-20 opacity-[0.055] mix-blend-multiply" />
+      <div
+        aria-hidden="true"
+        className="satin-grain pointer-events-none fixed inset-0 z-20 opacity-[0.055] mix-blend-multiply"
+      />
 
-      {/* Minimalist instant pointer dot leading the 3D hand */}
       <div
         ref={cursorDotRef}
-        className="pointer-events-none absolute top-0 left-0 z-20 -mt-[3px] -ml-[3px] hidden h-[6px] w-[6px] rounded-full bg-[#f2f3f4] opacity-0 mix-blend-difference md:block"
+        aria-hidden="true"
+        className="pointer-events-none fixed top-0 left-0 z-20 -mt-[3px] -ml-[3px] hidden h-[6px] w-[6px] rounded-full bg-[#f2f3f4] opacity-0 mix-blend-difference md:block"
       />
-    </div>
+    </>
   );
 }

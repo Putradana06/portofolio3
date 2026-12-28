@@ -12,8 +12,8 @@ interface NavbarProps {
 const NAV_COPY = {
   id: {
     links: [
+      { label: "HOME", href: "#top" },
       { label: "TENTANG", href: "#about" },
-      { label: "KEAHLIAN", href: "#skills" },
       { label: "PROYEK", href: "#projects" },
       { label: "KONTAK", href: "#contact" },
     ],
@@ -21,8 +21,8 @@ const NAV_COPY = {
   },
   en: {
     links: [
+      { label: "HOME", href: "#top" },
       { label: "ABOUT", href: "#about" },
-      { label: "BACKEND & SEC", href: "#skills" },
       { label: "PROJECTS", href: "#projects" },
       { label: "CONTACT", href: "#contact" },
     ],

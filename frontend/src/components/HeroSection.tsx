@@ -1,8 +1,16 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import FrostedGlassCanvas from "./FrostedGlassCanvas";
 import Navbar, { type Lang } from "./Navbar";
+
+interface HeroSectionProps {
+  lang: Lang;
+  onToggleLang: () => void;
+  inkMode: boolean;
+  hasInk: boolean;
+  onActivateInkMode: () => void;
+  onClearGlass: () => void;
+}
 
 const HERO_COPY = {
   id: {
@@ -34,12 +42,14 @@ const HERO_COPY = {
   },
 } as const;
 
-export default function HeroSection() {
-  const [lang, setLang] = useState<Lang>("id");
-  const [inkMode, setInkMode] = useState(false);
-  const [hasInk, setHasInk] = useState(false);
-  const [clearSignal, setClearSignal] = useState(0);
-
+export default function HeroSection({
+  lang,
+  onToggleLang,
+  inkMode,
+  hasInk,
+  onActivateInkMode,
+  onClearGlass,
+}: HeroSectionProps) {
   // Interactive states for "JANGAN DITEKAN"
   const [isDangerHovered, setIsDangerHovered] = useState(false);
   const [isDangerPressed, setIsDangerPressed] = useState(false);
@@ -79,21 +89,19 @@ export default function HeroSection() {
     if (!isDangerPressed) return;
     setIsDangerPressed(false);
     // Unlock Ink Mode on release & immediately revert button to default neutral style
-    setInkMode(true);
+    onActivateInkMode();
     setSuppressCyanUntilLeave(true);
   };
 
   const handleDangerClick = () => {
     // Keyboard / fallback activation support
-    setInkMode(true);
+    onActivateInkMode();
     setIsDangerPressed(false);
     setSuppressCyanUntilLeave(true);
   };
 
   const handleClearGlass = () => {
-    setClearSignal((prev) => prev + 1);
-    setHasInk(false);
-    setInkMode(false);
+    onClearGlass();
     // Reset any residual button highlight
     setIsDangerHovered(false);
     setIsDangerPressed(false);
@@ -106,20 +114,10 @@ export default function HeroSection() {
   return (
     <section
       id="top"
-      className="satin-glass-surface relative flex min-h-svh w-full flex-col justify-between overflow-hidden select-none"
+      className="satin-glass-surface relative flex min-h-svh w-full flex-col justify-between select-none"
     >
-      {/* Unified Ink + Live Blurred Hand Canvas (z-20, mix-blend-mode: difference) */}
-      <FrostedGlassCanvas
-        inkMode={inkMode}
-        clearSignal={clearSignal}
-        onInkStamped={() => setHasInk(true)}
-      />
-
       {/* Top Editorial Navbar (crisp black text beneath z-20 difference layer) */}
-      <Navbar
-        lang={lang}
-        onToggleLang={() => setLang((prev) => (prev === "id" ? "en" : "id"))}
-      />
+      <Navbar lang={lang} onToggleLang={onToggleLang} />
 
       {/* Main Hero Content */}
       <div className="relative mx-auto flex w-full max-w-[1440px] flex-1 flex-col justify-between px-6 pt-12 pb-10 sm:px-10 sm:pt-16 sm:pb-12 lg:px-14 lg:pt-20 lg:pb-14">

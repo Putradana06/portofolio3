@@ -1,9 +1,5 @@
-import HeroSection from "@/components/HeroSection";
+import PortfolioClient from "@/components/PortfolioClient";
 
 export default function Home() {
-  return (
-    <main className="flex min-h-svh flex-col">
-      <HeroSection />
-    </main>
-  );
+  return <PortfolioClient />;
 }
